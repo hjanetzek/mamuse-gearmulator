@@ -10,14 +10,18 @@ set(SOURCES
 	arpeggiator.cpp arpeggiator.h
 	audiobuffer.cpp audiobuffer.h
 	audioTypes.h
+	boardThread.h
 	consoleTools.cpp consoleTools.h
 	dac.cpp dac.h
+	delayLine.h
+	hostRateBridge.cpp hostRateBridge.h
 	dcFilter.h
 	device.cpp device.h
 	deviceException.cpp deviceException.h
 	deviceTypes.h
 	dspClockDevice.h
 	frontPanelSysex.cpp frontPanelSysex.h
+	hostAudioWorkgroup.cpp hostAudioWorkgroup.h
 	lcdfonts.cpp lcdfonts.h
 	lv2PresetExport.cpp lv2PresetExport.h
 	midiBufferParser.cpp midiBufferParser.h
@@ -25,6 +29,7 @@ set(SOURCES
 	midiControllerThinner.cpp midiControllerThinner.h
 	midiInputQueue.h
 	midiRateLimiter.cpp midiRateLimiter.h
+	midiRunningStatus.cpp midiRunningStatus.h
 	midiRoutingMatrix.cpp midiRoutingMatrix.h
 	midiToSysex.cpp midiToSysex.h
 	midiTranslator.cpp midiTranslator.h
@@ -34,6 +39,7 @@ set(SOURCES
 	mameResamplers.cpp mameResamplers.h
 	resampler.cpp resampler.h
 	resamplerInOut.cpp resamplerInOut.h
+	resetOnTransportCheck.h
 	romLoader.cpp romLoader.h
 	sounddiverLibLoader.cpp sounddiverLibLoader.h
 	sysexRemoteControl.cpp sysexRemoteControl.h
@@ -67,6 +73,10 @@ if(NOT MSVC)
 	target_link_libraries(synthLib PUBLIC dl)
 endif()
 
+if(APPLE)
+	target_link_libraries(synthLib PRIVATE "-framework CoreAudio")	# hostAudioWorkgroup.cpp
+endif()
+
 if(UNIX AND NOT APPLE)
 	set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 	find_package(Threads REQUIRED)
@@ -78,6 +88,10 @@ set_property(TARGET synthLib PROPERTY FOLDER "Gearmulator")
 target_include_directories(synthLib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 if(BUILD_TESTING)
+	add_executable(idleService_test idleService_test.cpp)
+	target_link_libraries(idleService_test PRIVATE synthLib)
+	add_test(NAME idleService COMMAND idleService_test)
+
 	add_executable(arpeggiator_test arpeggiator_test.cpp)
 	target_link_libraries(arpeggiator_test PRIVATE synthLib)
 	set_property(TARGET arpeggiator_test PROPERTY FOLDER "Tests")
@@ -88,15 +102,30 @@ if(BUILD_TESTING)
 	set_property(TARGET dcFilter_test PROPERTY FOLDER "Tests")
 	add_test(NAME dcFilter COMMAND dcFilter_test)
 
+	add_executable(delayLine_test delayLine_test.cpp)
+	target_link_libraries(delayLine_test PRIVATE synthLib)
+	set_property(TARGET delayLine_test PROPERTY FOLDER "Tests")
+	add_test(NAME delayLine COMMAND delayLine_test)
+
 	add_executable(dynamicSamplerate_test dynamicSamplerate_test.cpp)
 	target_link_libraries(dynamicSamplerate_test PRIVATE synthLib)
 	set_property(TARGET dynamicSamplerate_test PROPERTY FOLDER "Tests")
 	add_test(NAME dynamicSamplerate COMMAND dynamicSamplerate_test)
 
+	add_executable(latency_test latency_test.cpp)
+	target_link_libraries(latency_test PRIVATE synthLib)
+	set_property(TARGET latency_test PROPERTY FOLDER "Tests")
+	add_test(NAME latency COMMAND latency_test)
+
 	add_executable(resamplerLatency_test resamplerLatency_test.cpp)
 	target_link_libraries(resamplerLatency_test PRIVATE synthLib)
 	set_property(TARGET resamplerLatency_test PROPERTY FOLDER "Tests")
 	add_test(NAME resamplerLatency COMMAND resamplerLatency_test)
+
+	add_executable(boardThread_test boardThread_test.cpp)
+	target_link_libraries(boardThread_test PRIVATE synthLib)
+	set_property(TARGET boardThread_test PROPERTY FOLDER "Tests")
+	add_test(NAME boardThread COMMAND boardThread_test)
 
 	add_executable(midiRateLimiter_test midiRateLimiter_test.cpp)
 	target_link_libraries(midiRateLimiter_test PRIVATE synthLib)

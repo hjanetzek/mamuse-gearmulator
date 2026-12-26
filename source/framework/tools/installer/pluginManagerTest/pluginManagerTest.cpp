@@ -18,6 +18,8 @@
 #include "pluginManagerLib/pluginInstaller.h"
 #include "pluginManagerLib/pluginManager.h"
 #include "pluginManagerLib/loginFile.h"
+#include "pluginManagerLib/markdown.h"
+#include "pluginManagerLib/offlineFolder.h"
 #include "pluginManagerLib/selfUpdate.h"
 #include "pluginManagerLib/zipExtractor.h"
 
@@ -27,6 +29,7 @@
 
 #ifndef _WIN32
 #include <sys/stat.h>		// the file mode of the stored logins, which only these systems have
+#include <unistd.h>			// geteuid
 #endif
 
 using namespace pluginManager;
@@ -51,21 +54,32 @@ namespace
 		return a;
 	}
 
-	// A zip holding everything in a folder, laid out the way the folder is. Three tests build one.
+	// Folders of the run's own, set up by main. A test that names no folder, or puts back "none" when
+	// it is done, gets these instead of the user's: a run used to read and write the real settings,
+	// install record and ROM folders, and once replaced a real installed.json with a test record.
+	std::string g_runSettings;
+	std::string g_runData;
+
+	// An empty folder is the run's own, never the user's.
+	void setSettingsFolder(const std::string& _folder)
+	{
+		PlatformUtils::setSettingsFolder(_folder.empty() ? g_runSettings : _folder);
+	}
+
 	// TUS_DATA_FOLDER is what both the plugin and this program use in place of the user's
-	// documents folder when it is set, so it is also how a test gets its own one.
+	// documents folder when it is set, so it is also how a test gets its own one. An empty path is
+	// the run's own folder, as above.
 	void setDataFolder(const std::string& _path)
 	{
+		const auto& path = _path.empty() ? g_runData : _path;
 #ifdef _WIN32
-		_putenv_s("TUS_DATA_FOLDER", _path.c_str());
+		_putenv_s("TUS_DATA_FOLDER", path.c_str());
 #else
-		if (_path.empty())
-			unsetenv("TUS_DATA_FOLDER");
-		else
-			setenv("TUS_DATA_FOLDER", _path.c_str(), 1);
+		setenv("TUS_DATA_FOLDER", path.c_str(), 1);
 #endif
 	}
 
+	// A zip holding everything in a folder, laid out the way the folder is. Three tests build one.
 	void makeZip(const juce::File& _content, const juce::File& _zip)
 	{
 		juce::ZipFile::Builder builder;
@@ -259,20 +273,40 @@ namespace
 	void testEffectBuildIsIncludedWhenAskedForOrInstalled()
 	{
 		// Asked for with the FX chip, whether it is installed yet or not.
-		TEST_ASSERT(includesFxBuild(true, true, false));
-		TEST_ASSERT(includesFxBuild(true, true, true));
+		TEST_ASSERT(includesBuild(true, true, false));
+		TEST_ASSERT(includesBuild(true, true, true));
 
 		// Not asked for but installed: kept in step with its plugin. Going by the chip alone, an
 		// installed effect build was never upgraded while "Updates available" counted it.
-		TEST_ASSERT(includesFxBuild(true, false, true));
+		TEST_ASSERT(includesBuild(true, false, true));
 
 		// Neither: an install of the plugin does not bring an effect build nobody asked for.
-		TEST_ASSERT(!includesFxBuild(true, false, false));
+		TEST_ASSERT(!includesBuild(true, false, false));
 
 		// No effect build of that version to fetch, whatever else is true.
-		TEST_ASSERT(!includesFxBuild(false, true, true));
-		TEST_ASSERT(!includesFxBuild(false, true, false));
-		TEST_ASSERT(!includesFxBuild(false, false, true));
+		TEST_ASSERT(!includesBuild(false, true, true));
+		TEST_ASSERT(!includesBuild(false, true, false));
+		TEST_ASSERT(!includesBuild(false, false, true));
+	}
+
+	// The instrument and its effect build are two parts of one format, either of them optional
+	// (BUG-10562): what the column's button offers is about the parts that are included only.
+	void testAColumnOffersWhatIsIncluded()
+	{
+		using IA = InstallAction;
+
+		// Both, as before: the more pressing of the two.
+		TEST_ASSERT(columnAction(true, IA::Reinstall, true, IA::Install) == IA::Install);
+		TEST_ASSERT(columnAction(true, IA::Upgrade, true, IA::Reinstall) == IA::Upgrade);
+
+		// One of them: that one alone, so the instrument being current does not hide a missing
+		// effect build, nor an effect build being missing make the instrument look missing.
+		TEST_ASSERT(columnAction(false, IA::Install, true, IA::Reinstall) == IA::Reinstall);
+		TEST_ASSERT(columnAction(true, IA::Reinstall, false, IA::Install) == IA::Reinstall);
+
+		// Neither - only the effect build ticked, for a format it does not come in: nothing to offer,
+		// rather than the instrument that was not asked for.
+		TEST_ASSERT(!columnAction(false, IA::Install, false, IA::Install));
 	}
 
 	// A trimmed but faithful copy of what the server actually returns for a channel folder: it is
@@ -578,6 +612,27 @@ namespace
 		TEST_ASSERT(c.getProducts()[0].files[0].folder == "extras");
 	}
 
+	// One list can name a product twice, which must not turn into a second row either.
+	void testSetProductsMergesRepeated()
+	{
+		Product first;
+		first.product = "Osirus";
+
+		auto repeated = first;
+		repeated.about = "History";
+
+		Product other;
+		other.product = "Synth-1000";
+
+		Catalog c;
+		c.setProducts({other});
+		c.setProducts({first, repeated, other});
+
+		TEST_ASSERT(c.getProducts().size() == 2);
+		TEST_ASSERT(c.getProducts()[0].about == "History");
+		TEST_ASSERT(c.getProducts()[1].product == "Synth-1000");
+	}
+
 	// Everything below drives the library the way a program does - PluginManager against a catalog on
 	// disk - rather than one piece at a time. The names are synthetic; what they have to be faithful
 	// about is their shape.
@@ -596,7 +651,7 @@ namespace
 
 			write("products.json", R"({"products":[
 				{"product":"Synth-1000","slug":"synth-1000","name":"Synth 1000","description":"A synth","category":"Virtual Analog",
-				 "manufacturer":"Acme","originalName":"S-1000","year":1997},
+				 "manufacturer":"Acme","originalName":"S-1000","year":1997,"about":"The first synth Acme made."},
 				{"product":"Rack-A-100","slug":"rack-a-100","name":"Rack A 100"}]})");
 
 			write("releases.json", R"([{"assets":[
@@ -618,9 +673,10 @@ namespace
 			// listed is what gives it a row. Without it in here, a test asking whether something is a
 			// variant gets the right answer for the wrong reason and says nothing about what happens.
 			write("builds/internal/products.json", R"({"products":[
-				{"product":"Synth-1000","slug":"synth-1000","name":"Synth 1000"},
+				{"product":"Synth-1000","slug":"synth-1000","name":"Synth 1000","about":"Not this one."},
 				{"product":"Synth-1000TestConsole","slug":"","name":"Synth 1000 Test Console"},
-				{"product":"Prototype-9","slug":"prototype-9","name":"Prototype 9","category":"Rompler","year":"1991"}]})");
+				{"product":"Prototype-9","slug":"prototype-9","name":"Prototype 9","category":"Rompler","year":"1991",
+				 "about":"Never released."}]})");
 
 			write("builds/synth-1000/internal/index.html",
 				R"(<a href="/builds/synth-1000/internal/TheUsualSuspects-Synth-1000-VST3-2.2.19-win64.zip">x</a>)"
@@ -720,6 +776,12 @@ namespace
 
 		const auto* rack = catalog.findProduct("Rack-A-100");
 		TEST_ASSERT(rack->manufacturer.empty() && rack->originalName.empty() && rack->year == 0);
+
+		// BUG-10476: the paragraph on the hardware too. The internal list fills it in only where the
+		// public one has none.
+		TEST_ASSERT(synth->about == "The first synth Acme made.");
+		TEST_ASSERT(prototype->about == "Never released.");
+		TEST_ASSERT(rack->about.empty());
 	}
 
 	// EMU-153: the changelog as the Plugin Manager shows it, read by the code changelogGenerator splits it
@@ -882,6 +944,162 @@ namespace
 		fixture.write("builds/synth-1000/donators/changelog.txt", "Version 2.2.18\n\nSynth-1000:\n\n- [Fix] Old fix\n");
 
 		TEST_ASSERT(withBothLogins() == std::vector<std::string>{"2.2.19"});
+	}
+
+	// What the README page gets from a product's Markdown: an element per block and per kind of
+	// text, with the md-* class the stylesheet knows, and nothing of the Markdown left in it.
+	void testMarkdownBecomesRml()
+	{
+		const std::string bullet = "\xE2\x80\xA2";
+
+		TEST_ASSERT(markdown::toRml(
+			"# Title\n"
+			"\n"
+			"Text with **bold**, `code <x>` and a [link](https://example.com/a_b).\n"
+			"Next line  \n"
+			"broken.\n"
+			"\n"
+			"1. First **step**\n"
+			"2. Second\n"
+			"   continued\n"
+			"\n"
+			"- Item\n"
+			"  more\n"
+			"- Other\n"
+			"\n"
+			"| A | B |\n"
+			"| --- | :-: |\n"
+			"| `a\\|b` | c |\n"
+			"\n"
+			"```sh\n"
+			"x < y\n"
+			"  indented\n"
+			"```\n") ==
+			"<div class=\"md-h1\">Title</div>"
+			"<div class=\"md-p\">Text with <span class=\"md-strong\">bold</span>, <span class=\"md-code\">code &lt;x&gt;</span>"
+				" and a <span class=\"md-link\" href=\"https://example.com/a_b\">link</span>. Next line<br/>broken.</div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">1.</span><div class=\"md-p\">First <span class=\"md-strong\">step</span></div></div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">2.</span><div class=\"md-p\">Second continued</div></div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">" + bullet + "</span><div class=\"md-p\">Item more</div></div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">" + bullet + "</span><div class=\"md-p\">Other</div></div>"
+			"<table class=\"md-table\"><tr><td class=\"md-th\">A</td><td class=\"md-th md-center\">B</td></tr>"
+				"<tr><td class=\"md-td\"><span class=\"md-code\">a|b</span></td><td class=\"md-td md-center\">c</td></tr></table>"
+			"<div class=\"md-pre\">x &lt; y\n  indented</div>");
+
+		// What is not meant as Markdown stays text: an underscore inside a word, a star between
+		// spaces, HTML. Addresses become links, also without a scheme or brackets, and the
+		// punctuation after one is not part of it.
+		TEST_ASSERT(markdown::toRml(
+			"snake_case and 2 * 3 stay, *it* and <https://a.b>, see https://x.org/p).\n"
+			"\n"
+			"[N](github.com/n/x) [R](README.md) \\*not\\* <b>x</b>\n"
+			"\n"
+			"<!-- a note for whoever edits it -->\n"
+			"> q\n"
+			"\n"
+			"---\n"
+			"\n"
+			"Head\n"
+			"===\n"
+			"\n"
+			"- a\n"
+			"  - b\n"
+			"- c\n") ==
+			"<div class=\"md-p\">snake_case and 2 * 3 stay, <span class=\"md-em\">it</span> and "
+				"<span class=\"md-link\" href=\"https://a.b\">https://a.b</span>, see "
+				"<span class=\"md-link\" href=\"https://x.org/p\">https://x.org/p</span>).</div>"
+			"<div class=\"md-p\"><span class=\"md-link\" href=\"https://github.com/n/x\">N</span> "
+				"<span class=\"md-link\" href=\"README.md\">R</span> *not* &lt;b&gt;x&lt;/b&gt;</div>"
+			"<div class=\"md-quote\"><div class=\"md-p\">q</div></div>"
+			"<div class=\"md-hr\"></div>"
+			"<div class=\"md-h1\">Head</div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">" + bullet + "</span><div class=\"md-p\">a</div>"
+				"<div class=\"md-li\"><span class=\"md-marker\">" + bullet + "</span><div class=\"md-p\">b</div></div></div>"
+			"<div class=\"md-li\"><span class=\"md-marker\">" + bullet + "</span><div class=\"md-p\">c</div></div>");
+
+		// And a real one, the 88emuPlayer's, with its tables of ROMs: RML that parses, with every
+		// table in it and no Markdown left over.
+		const auto file = juce::File(__FILE__).getParentDirectory().getChildFile("../../../../../doc/readme/88emuPlayer.md");
+		TEST_ASSERT(file.existsAsFile());
+
+		const auto source = file.loadFileAsString().toStdString();
+		const auto rml = markdown::toRml(source);
+
+		TEST_ASSERT(juce::XmlDocument::parse("<root>" + juce::String::fromUTF8(rml.c_str()) + "</root>") != nullptr);
+
+		size_t tables = 0;
+		for (auto at = source.find("| --- |"); at != std::string::npos; at = source.find("| --- |", at + 1))
+		{
+			if (at == 0 || source[at - 1] == '\n')
+				++tables;
+		}
+
+		size_t rmlTables = 0;
+		for (auto at = rml.find("<table "); at != std::string::npos; at = rml.find("<table ", at + 1))
+			++rmlTables;
+
+		TEST_ASSERT(tables > 3 && rmlTables == tables);
+		TEST_ASSERT(rml.find("**") == std::string::npos);
+		TEST_ASSERT(rml.find("```") == std::string::npos);
+		TEST_ASSERT(rml.find("<div class=\"md-h2\">ROM loading</div>") != std::string::npos);
+	}
+
+	// Where the Plugin Manager reads a README from: the product's internal folder, then its donator
+	// folder, as far as the logins open them, where the build job puts it next to the builds; else,
+	// for a published product, the public repository. An effect build has its plugin's.
+	void testAReadmeComesFromTheBuildsOrThePublicRepository()
+	{
+		const Fixture fixture;
+
+		fixture.write("readme/Synth-1000.md", "# Public");
+		urls().publicReadmes = fixture.url("readme/");
+
+		std::string text;
+		std::string error;
+
+		{
+			auto pm = makeManager(false);
+			TEST_ASSERT(pm.refresh(error));
+
+			TEST_ASSERT(pm.fetchReadme("Synth-1000", text, error) && text == "# Public");
+			TEST_ASSERT(pm.fetchReadme("Synth-1000FX", text, error) && text == "# Public");
+
+			// Published but without one: none.
+			TEST_ASSERT(!pm.fetchReadme("Rack-A-100", text, error));
+		}
+
+		fixture.write("builds/synth-1000/internal/README.md", "# Team");
+
+		{
+			auto pm = makeManager(true);
+			TEST_ASSERT(pm.refresh(error));
+
+			TEST_ASSERT(pm.fetchReadme("Synth-1000", text, error) && text == "# Team");
+
+			// Never published and nothing in its folder: none, said with the product's name - and the
+			// public repository is not even asked, it has nothing of a product that is not out.
+			TEST_ASSERT(!pm.fetchReadme("Prototype-9", text, error));
+			TEST_ASSERT(error.find("Prototype 9") != std::string::npos);
+
+			fixture.write("builds/prototype-9/internal/README.md", "# Prototype");
+			TEST_ASSERT(pm.fetchReadme("Prototype-9", text, error) && text == "# Prototype");
+
+			// Nothing in its folder: the public one, as for anybody.
+			fixture.write("readme/Rack-A-100.md", "# Rack");
+			TEST_ASSERT(pm.fetchReadme("Rack-A-100", text, error) && text == "# Rack");
+		}
+
+		// Somebody with the donator login only reads the donator folder.
+		fixture.write("builds/synth-1000/donators/index.html", "");
+		fixture.write("builds/synth-1000/donators/README.md", "# Donators");
+
+		{
+			auto pm = makeManager(false);
+			pm.setCredentials(Channel::Donators, "synth-1000", {"donator", "secret"});
+			TEST_ASSERT(pm.refresh(error));
+
+			TEST_ASSERT(pm.fetchReadme("Synth-1000", text, error) && text == "# Donators");
+		}
 	}
 
 	// Files a product brings besides its builds, listed section by section in its products.json and put
@@ -1177,6 +1395,70 @@ namespace
 		std::string error;
 		TEST_ASSERT(pm.finishPending(batch, error));
 		TEST_ASSERT(error.empty());
+	}
+
+	// Several copies are one script behind one prompt, and each of them says how it went. Only the last
+	// one's answer used to come back, so the ones before it could fail without a word (BUG-10648).
+	void testEachCopyOfABatchReports()
+	{
+		const auto errors = ElevatedTask::readCopyOutput(
+			"tus-copy-ok 0\n"
+			"ditto: /system/B.component.tus-new: Operation not permitted\n"
+			"tus-copy-failed 1\n"
+			"a warning\n"
+			"tus-copy-ok 2\n"
+			"tus-copy-failed 3\n", 5);
+
+		TEST_ASSERT(errors.size() == 5);
+		TEST_ASSERT(errors[0].empty());
+		TEST_ASSERT(errors[1] == "ditto: /system/B.component.tus-new: Operation not permitted");
+		TEST_ASSERT(errors[2].empty());
+		TEST_ASSERT(!errors[3].empty() && errors[3].find("warning") == std::string::npos);
+		TEST_ASSERT(!errors[4].empty());		// never got that far
+
+#if JUCE_MAC
+		const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+			.getChildFile("pluginManagerTest-copyscript-" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+
+		const auto target = root.getChildFile("it's a \"folder\"");
+
+		std::vector<ElevatedTask::Job> jobs;
+
+		for (const auto* name : {"One", "Two", "Three"})
+		{
+			const auto staging = root.getChildFile(name);
+
+			TEST_ASSERT(staging.getChildFile(juce::String(name) + ".component/Contents").createDirectory().wasOk());
+			TEST_ASSERT(staging.getChildFile(juce::String(name) + ".component/Contents/binary").replaceWithText("new"));
+
+			// Of the build being replaced, and it must not survive in the new one.
+			TEST_ASSERT(target.getChildFile(juce::String(name) + ".component/Contents").createDirectory().wasOk());
+			TEST_ASSERT(target.getChildFile(juce::String(name) + ".component/Contents/old").replaceWithText("old"));
+
+			jobs.push_back({staging.getFullPathName().toStdString(), target.getFullPathName().toStdString()});
+		}
+
+		// Gone after the script was written, so its copy is the one that fails, between two that work.
+		const auto script = ElevatedTask::copyScript(jobs);
+		TEST_ASSERT(root.getChildFile("Two").deleteRecursively());
+
+		juce::ChildProcess shell;
+		TEST_ASSERT(shell.start(juce::StringArray{"/bin/sh", "-c", juce::String(script)}));
+
+		const auto said = ElevatedTask::readCopyOutput(shell.readAllProcessOutput().toStdString(), jobs.size());
+
+		TEST_ASSERT(said[0].empty() && said[2].empty());
+		TEST_ASSERT(said[1].find("Two.component") != std::string::npos);
+
+		TEST_ASSERT(target.getChildFile("One.component/Contents/binary").loadFileAsString() == "new");
+		TEST_ASSERT(!target.getChildFile("One.component/Contents/old").exists());
+		TEST_ASSERT(target.getChildFile("Three.component/Contents/binary").loadFileAsString() == "new");
+
+		// The one that failed is still the old one, in full.
+		TEST_ASSERT(target.getChildFile("Two.component/Contents/old").loadFileAsString() == "old");
+
+		root.deleteRecursively();
+#endif
 	}
 
 	// A folder this user owns is still copied into there and then. Collecting those as well would
@@ -1507,7 +1789,7 @@ namespace
 
 		TEST_ASSERT(settings.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(settings.getFullPathName().toStdString());
+		setSettingsFolder(settings.getFullPathName().toStdString());
 
 		{
 			fixture.write("builds/not-uploaded-yet/donators/index.html", "<html><body></body></html>");
@@ -1530,7 +1812,7 @@ namespace
 			TEST_ASSERT(pm.isLoggedIn(Channel::Donators, "not-uploaded-yet"));
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		settings.deleteRecursively();
 	}
 
@@ -1561,7 +1843,7 @@ namespace
 
 		fixture.write("builds/prototype-9/donators/products.json", R"({"schemaVersion":2,"products":[
 			{"slug":"prototype-9","product":"Prototype-9","name":"Prototype 9",
-			 "description":"Some Hardware Emulator",
+			 "description":"Some Hardware Emulator","about":"Some hardware.",
 			 "thumbnail":"https://dsp56300.com/builds/prototype-9/donators/Prototype-9_thumbnail.png"}]})");
 
 		// The folder's listing shows it, as the server's does: only a folder that has one is asked for it.
@@ -1576,6 +1858,7 @@ namespace
 			TEST_ASSERT(product);
 			TEST_ASSERT(product->name == "Prototype 9");
 			TEST_ASSERT(product->description == "Some Hardware Emulator");
+			TEST_ASSERT(product->about == "Some hardware.");
 			TEST_ASSERT(!product->thumbnail.empty());
 
 			// Taken from the folder that was opened and from the builds in it, never from the file:
@@ -1699,7 +1982,7 @@ namespace
 
 		TEST_ASSERT(settings.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(settings.getFullPathName().toStdString());
+		setSettingsFolder(settings.getFullPathName().toStdString());
 
 		{
 			auto pm = makeManager(true);
@@ -1733,7 +2016,7 @@ namespace
 			TEST_ASSERT(pm.getInstallPath("Synth-1000", "VST3") == "/somewhere/else");
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		settings.deleteRecursively();
 	}
 
@@ -2116,7 +2399,7 @@ namespace
 
 		root.deleteRecursively();
 		TEST_ASSERT(root.createDirectory().wasOk());
-		PlatformUtils::setSettingsFolder(root.getFullPathName().toStdString());
+		setSettingsFolder(root.getFullPathName().toStdString());
 
 		const auto file = root.getChildFile("settings.xml");
 
@@ -2178,7 +2461,7 @@ namespace
 		TEST_ASSERT(!file.loadFileAsString().contains("teamLogin"));
 		TEST_ASSERT(file.loadFileAsString().contains("somethingElse"));
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		root.deleteRecursively();
 	}
 
@@ -2195,7 +2478,7 @@ namespace
 
 		const auto data = root.getChildFile("data");
 		setDataFolder(data.getFullPathName().toStdString());
-		PlatformUtils::setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
+		setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
 
 		// The backups belong under the settings folder, so that --settings takes them with it.
 		TEST_ASSERT(juce::File(juce::String(Backup::folder())).isAChildOf(root));
@@ -2259,7 +2542,7 @@ namespace
 		TEST_ASSERT(Backup::remove(file, error));
 		TEST_ASSERT(Backup::list("Thing").size() == 1);
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		setDataFolder({});
 		root.deleteRecursively();
 	}
@@ -2277,7 +2560,7 @@ namespace
 
 		const auto data = root.getChildFile("data");
 		setDataFolder(data.getFullPathName().toStdString());
-		PlatformUtils::setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
+		setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
 
 		const auto product = data.getChildFile("The Usual Suspects/Thing");
 		TEST_ASSERT(product.getChildFile("config").createDirectory().wasOk());
@@ -2329,7 +2612,7 @@ namespace
 		TEST_ASSERT(juce::File(juce::String(Backup::folder())) == defaultFolder);
 		TEST_ASSERT(Backup::list("Thing").size() == 1);
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		setDataFolder({});
 		root.deleteRecursively();
 	}
@@ -2470,12 +2753,14 @@ namespace
 
 		TEST_ASSERT(install());
 
-		// The ROM the user put next to the binary, inside the bundle.
+		// The ROM the user put next to the binary, inside the bundle, and one at the top of it.
 		const auto inBundle = target.getChildFile("Thing.vst3/Contents/MacOS/thing_firmware.bin");
+		const auto atTop = target.getChildFile("Thing.vst3/other_firmware.mid");
 
 		TEST_ASSERT(inBundle.replaceWithText("irreplaceable"));
+		TEST_ASSERT(atTop.replaceWithText("also irreplaceable"));
 
-		// Updating moves it out. PluginInstaller rather than ZipExtractor, because the product name
+		// Updating moves them out. PluginInstaller rather than ZipExtractor, because the product name
 		// is what says which roms folder, and only the installer knows it.
 		PluginInstaller installer;
 
@@ -2485,9 +2770,11 @@ namespace
 
 		TEST_ASSERT(kept.existsAsFile());
 		TEST_ASSERT(kept.loadFileAsString() == "irreplaceable");
+		TEST_ASSERT(data.getChildFile("The Usual Suspects/Thing/roms/other_firmware.mid").loadFileAsString() == "also irreplaceable");
 
-		// And it is out of the bundle, not merely also in the folder - that is the whole point.
+		// And they are out of the bundle, not merely also in the folder - that is the whole point.
 		TEST_ASSERT(!inBundle.exists());
+		TEST_ASSERT(!atTop.exists());
 
 		// The plugin still arrived.
 		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/Thing").existsAsFile());
@@ -2499,7 +2786,7 @@ namespace
 
 		const auto roms = data.getChildFile("The Usual Suspects/Thing/roms");
 
-		TEST_ASSERT(roms.findChildFiles(juce::File::findFiles, false).size() == 1);
+		TEST_ASSERT(roms.findChildFiles(juce::File::findFiles, false).size() == 2);
 
 		setDataFolder({});
 		root.deleteRecursively();
@@ -2556,41 +2843,67 @@ namespace
 		root.deleteRecursively();
 	}
 
-	// A ROM inside the bundle survives the update that replaces the bundle. RomLoader always
-	// searches the folder the binary sits in, which on macOS is inside the bundle, so that is a
-	// place people really do keep ROMs - and an update used to delete the lot. The one product
-	// that had not been updated was the only one that still had its ROM.
-	// A ROM the user kept inside a plugin survives an update - and ends up somewhere the update
-	// cannot break.
+	// What the user kept inside a plugin survives the update that replaces the plugin. A VST3 is a
+	// folder, and people keep sound sets in it - an update used to copy every file of them into the
+	// roms folder, flat, and the patch manager lost every folder of them it knew.
 	//
-	// It used to be carried into the new bundle, which keeps the file and breaks the plugin: a macOS
-	// bundle is sealed, one file the signature does not cover is enough for the system to refuse it,
-	// and the host then stops listing the plugin (BUG-10469). So it goes to the product's roms
-	// folder, which is the other place the ROM loader looks, and the bundle is left exactly as it
-	// was built.
+	// On Windows and Linux they go into the new bundle where they were. A macOS bundle is sealed: one
+	// file the signature does not cover is enough for the system to refuse it, and the host then
+	// stops listing the plugin (BUG-10469). So there the update stops and names them, and nothing is
+	// copied, moved or deleted until the user has taken them out. A ROM lying where the plugin reads
+	// one is moved to the roms folder either way, but never a .mid in a folder of the user's - a
+	// Virus bank is one of those.
+	// What an earlier build left in a bundle is not taken for the user's, or a macOS update stops over it:
+	// the .dSYM an LV2 shipped, the .rsrc of an older AU. A sound set or a ROM is the user's.
+	void testBuildFilesAreNotTheUsers()
+	{
+		TEST_ASSERT(ZipExtractor::isBuildFile("libSynth-1000.so.dSYM/Contents/Resources/DWARF/libSynth-1000.so"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("Contents/Resources/OsirusFX.rsrc"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("Contents/Info.plist"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("Contents/PkgInfo"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("Contents/Resources/moduleinfo.json"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("manifest.ttl"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("libOsirus.so"));
+		TEST_ASSERT(ZipExtractor::isBuildFile("Contents\\Resources\\Osirus.icns"));
+
+		TEST_ASSERT(!ZipExtractor::isBuildFile("Soundsets/Bank A.mid"));
+		TEST_ASSERT(!ZipExtractor::isBuildFile("Contents/MacOS/firmware.bin"));
+		TEST_ASSERT(!ZipExtractor::isBuildFile("readme.txt"));
+		TEST_ASSERT(!ZipExtractor::isBuildFile("so"));
+	}
+
 	void testAnUpdateKeepsWhatTheUserPutInTheBundle()
 	{
 		const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
-			.getChildFile("tus_pm_test_bundle_roms");
+			.getChildFile("tus_pm_test_bundle_user_files");
 
 		root.deleteRecursively();
 		TEST_ASSERT(root.createDirectory().wasOk());
 
-		setDataFolder(root.getChildFile("data").getFullPathName().toStdString());
+		const auto data = root.getChildFile("data");
+		setDataFolder(data.getFullPathName().toStdString());
 
 		const auto target = root.getChildFile("plugins");
 
 		std::string error;
 		std::vector<std::string> files;
 
-		// The build that is already installed.
+		// The build that is already installed, signed, with a file the next build no longer has.
 		const auto first = root.getChildFile("first");
 
 		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/MacOS").createDirectory().wasOk());
 		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/MacOS/Thing").replaceWithText("v1"));
+		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/Resources").createDirectory().wasOk());
+		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/Resources/old.rsrc").replaceWithText("ours"));
 		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/_CodeSignature").createDirectory().wasOk());
-		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/_CodeSignature/CodeResources")
-			.replaceWithText("signature of v1"));
+		TEST_ASSERT(first.getChildFile("Thing.vst3/Contents/_CodeSignature/CodeResources").replaceWithText(
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+			"<plist version=\"1.0\"><dict>"
+			"<key>files</key><dict><key>Resources/old.rsrc</key><data>AAAA</data></dict>"
+			"<key>files2</key><dict><key>Resources/old.rsrc</key><dict><key>hash2</key><data>AAAA</data></dict></dict>"
+			"<key>rules</key><dict/>"
+			"</dict></plist>\n"));
 
 		const auto firstZip = root.getChildFile("first.zip");
 		makeZip(first, firstZip);
@@ -2598,14 +2911,17 @@ namespace
 		TEST_ASSERT(ZipExtractor::install(firstZip.getFullPathName().toStdString(),
 			target.getFullPathName().toStdString(), "Thing.vst3", "Thing", false, files, error));
 
-		// What the user then puts next to the binary, which is one of the two places the ROM loader
-		// looks, and the Finder's leavings from having opened the bundle to do it.
+		// What the user then puts in there: a ROM next to the binary, where the ROM loader looks, a
+		// folder of sound sets, and the Finder's leavings from having opened the bundle.
 		const auto rom = target.getChildFile("Thing.vst3/Contents/MacOS/thing_firmware.bin");
+		const auto bank = target.getChildFile("Thing.vst3/Contents/MacOS/Soundsets/bank.mid");
 
 		TEST_ASSERT(rom.replaceWithText("a ROM nobody can download again"));
+		TEST_ASSERT(bank.getParentDirectory().createDirectory().wasOk());
+		TEST_ASSERT(bank.replaceWithText("a bank somebody made"));
 		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/.DS_Store").replaceWithText("finder"));
 
-		// And the next build, which knows nothing about it.
+		// And the next build, which knows nothing about any of it.
 		const auto second = root.getChildFile("second");
 
 		TEST_ASSERT(second.getChildFile("Thing.vst3/Contents/MacOS").createDirectory().wasOk());
@@ -2614,40 +2930,285 @@ namespace
 		const auto secondZip = root.getChildFile("second.zip");
 		makeZip(second, secondZip);
 
-		TEST_ASSERT(ZipExtractor::install(secondZip.getFullPathName().toStdString(),
-			target.getFullPathName().toStdString(), "Thing.vst3", "Thing", false, files, error));
+		Asset asset;
+		asset.product = "Thing";
+		asset.format = "VST3";
+		asset.version = "2.2.28";
+		asset.url = "file:///" + secondZip.getFullPathName().replaceCharacter('\\', '/').toStdString();
 
-		// The update happened...
-		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/Thing").loadFileAsString() == "v2");
+		PluginInstaller installer;
 
-		// ...and the ROM is kept, in the folder the plugin reads ROMs from.
-		const auto kept = juce::File(juce::String(PlatformUtils::romFolder("Thing")))
-			.getChildFile("thing_firmware.bin");
+		const auto updated = installer.install(asset, {}, target.getFullPathName().toStdString(), {}, error);
 
-		TEST_ASSERT(kept.existsAsFile());
-		TEST_ASSERT(kept.loadFileAsString() == "a ROM nobody can download again");
+		// The ROM is in the folder the plugin reads ROMs from, whichever way the update went...
+		const auto roms = data.getChildFile("The Usual Suspects/Thing/roms");
 
-		// Nothing that was not built into it is inside the new bundle: not the ROM, not the signature
-		// of the build that is gone, not the file the Finder left. One file that the signature does
-		// not cover is all it takes for macOS to refuse the whole plugin.
+		TEST_ASSERT(roms.getChildFile("thing_firmware.bin").loadFileAsString() == "a ROM nobody can download again");
 		TEST_ASSERT(!rom.exists());
-		TEST_ASSERT(!target.getChildFile("Thing.vst3/Contents/_CodeSignature/CodeResources").exists());
-		TEST_ASSERT(!target.getChildFile("Thing.vst3/Contents/MacOS/.DS_Store").exists());
+
+		// ...and the bank is not: a folder of the user's is not taken apart.
+		TEST_ASSERT(!roms.getChildFile("bank.mid").exists());
+		TEST_ASSERT(bank.loadFileAsString() == "a bank somebody made");
+
+#if JUCE_MAC
+		// It is in the way, and the update says so - naming it, and nothing that is not the user's.
+		TEST_ASSERT(!updated);
+		TEST_ASSERT(error.find("Contents/MacOS/Soundsets/bank.mid") != std::string::npos);
+		TEST_ASSERT(error.find("old.rsrc") == std::string::npos);
+		TEST_ASSERT(error.find(".DS_Store") == std::string::npos);
+		TEST_ASSERT(error.find("thing_firmware") == std::string::npos);
+		TEST_ASSERT(error.find("_CodeSignature") == std::string::npos);
+
+		// Nothing was touched.
+		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/Thing").loadFileAsString() == "v1");
+
+		// Once the user has taken it out, the update goes through, and the bundle is exactly the build:
+		// not the signature of the one that is gone, not the file the Finder left.
+		TEST_ASSERT(bank.getParentDirectory().deleteRecursively());
+		TEST_ASSERT(installer.install(asset, {}, target.getFullPathName().toStdString(), {}, error));
+		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/Thing").loadFileAsString() == "v2");
 		TEST_ASSERT(target.getChildFile("Thing.vst3").findChildFiles(juce::File::findFiles, true).size() == 1);
+#else
+		// The update happened, and the bank is still where it was, in the new bundle.
+		TEST_ASSERT(updated);
+		TEST_ASSERT(target.getChildFile("Thing.vst3/Contents/MacOS/Thing").loadFileAsString() == "v2");
+#endif
 
-		// Nothing of the replaced copy is left lying beside it either.
+		// Nothing of the replaced copy is left lying beside it.
 		TEST_ASSERT(target.findChildFiles(juce::File::findDirectories, false).size() == 1);
-
-		// A third update keeps one copy rather than a numbered pile of them: the ROM is in the roms
-		// folder now, so the install finds nothing of the user's left in the bundle to carry out.
-		TEST_ASSERT(ZipExtractor::install(secondZip.getFullPathName().toStdString(),
-			target.getFullPathName().toStdString(), "Thing.vst3", "Thing", false, files, error));
-
-		TEST_ASSERT(juce::File(juce::String(PlatformUtils::romFolder("Thing")))
-			.findChildFiles(juce::File::findFiles, false).size() == 1);
 
 		setDataFolder({});
 		root.deleteRecursively();
+	}
+
+	// An offline install end to end (BUG-10543): a folder prepared for another system holds that system's
+	// builds and nothing else, with the picture and the files the product brings; a second run fetches
+	// nothing that is there already; a program pointed at the folder installs from it without the
+	// server, additional files included; and a download kept by an install is such a folder as well.
+	void testAnOfflineFolder()
+	{
+		const Fixture fixture;
+
+		const auto root = fixture.dir;
+		const auto data = root.getChildFile("data");
+		setDataFolder(data.getFullPathName().toStdString());
+
+		// Two real archives, for two systems, and what the product brings, all on "the server".
+		const auto archive = [&](const juce::String& _bundle, const juce::String& _name)
+		{
+			const auto content = root.getChildFile("content-" + _name);
+			TEST_ASSERT(content.getChildFile(_bundle + "/Contents").createDirectory().wasOk());
+			TEST_ASSERT(content.getChildFile(_bundle + "/Contents/binary").replaceWithText("v1"));
+			makeZip(content, root.getChildFile("server/" + _name));
+			content.deleteRecursively();
+		};
+
+		TEST_ASSERT(root.getChildFile("server").createDirectory().wasOk());
+		archive("Synth-1000.vst3", "TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip");
+		archive("Synth-1000.component", "TheUsualSuspects-Synth-1000-AU-2.2.16-MacOS.zip");
+		archive("Synth-1000FX.vst3", "TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip");
+
+		// Into JSON, where a backslash of a Windows path would be an escape.
+		const auto jsonUrl = [&fixture](const std::string& _path)
+		{
+			return juce::String(fixture.url(_path)).replaceCharacter('\\', '/').toStdString();
+		};
+
+		fixture.write("server/Synth-1000_thumbnail.png", "picture");
+		fixture.write("server/Factory.mid", "factory bank");
+
+		fixture.write("cache/2.2.16.json", R"({"published_at":"2026-09-20T20:08:24Z","assets":[
+			{"name":"TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip","browser_download_url":")"
+			+ jsonUrl("server/TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip") + R"("},
+			{"name":"TheUsualSuspects-Synth-1000-AU-2.2.16-MacOS.zip","browser_download_url":")"
+			+ jsonUrl("server/TheUsualSuspects-Synth-1000-AU-2.2.16-MacOS.zip") + R"("},
+			{"name":"TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip","browser_download_url":")"
+			+ jsonUrl("server/TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip") + R"("}]})");
+
+		fixture.write("products.json", R"({"products":[
+			{"product":"Synth-1000","slug":"synth-1000","name":"Synth 1000","description":"A synth",
+			 "about":"The first synth Acme made.",
+			 "thumbnail":")" + jsonUrl("server/Synth-1000_thumbnail.png") + R"(",
+			 "files":[{"folder":"presets","urls":[")" + jsonUrl("server/Factory.mid") + R"("]}]}]})");
+
+		auto pm = makeManager(false);
+
+		std::string error;
+		TEST_ASSERT(pm.refresh(error));
+
+		const auto offline = root.getChildFile("offline");
+
+		PluginManager::OfflineExport request;
+		request.folder = offline.getFullPathName().toStdString();
+		request.os = "macos";
+		request.arch = "universal";
+		request.products = {"Synth-1000"};
+		request.formats = {"VST3", "AU"};
+		request.withPluginManager = false;
+
+		// For a Mac, from wherever this runs: the Mac's build and not this system's.
+		TEST_ASSERT(pm.offlineBuilds(request).size() == 1);
+
+		// An effect build brings its plugin along, without which the list has no row to install it from.
+		{
+			auto fxOnly = request;
+			fxOnly.os = "windows";
+			fxOnly.arch = "x86_64";
+			fxOnly.products = {"Synth-1000FX"};
+
+			const auto builds = pm.offlineBuilds(fxOnly);
+			TEST_ASSERT(builds.size() == 2);
+			TEST_ASSERT(builds[0].product == "Synth-1000" && builds[1].product == "Synth-1000FX");
+		}
+
+		// And so does a kept download of one.
+		{
+			const auto kept = root.getChildFile("keptfx");
+			pm.getInstallPaths().setDownloadFolder(kept.getFullPathName().toStdString());
+
+			const auto* fx = pm.getCatalog().find("Synth-1000FX", "VST3", "2.2.16", "windows", "x86_64");
+			TEST_ASSERT(fx != nullptr);
+
+			const auto keep = pm.keepDownload(*fx);
+			TEST_ASSERT(keep != nullptr);
+			keep(root.getChildFile("server/TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip").getFullPathName().toStdString());
+
+			TEST_ASSERT(kept.getChildFile("TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip").existsAsFile());
+			TEST_ASSERT(kept.getChildFile("TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip").existsAsFile());
+
+			pm.getInstallPaths().setDownloadFolder({});
+		}
+
+		std::string message;
+		float lastProgress = 0.0f;
+
+		TEST_ASSERT(pm.exportOffline(request, [&](const float _progress, const std::string&) { lastProgress = _progress; },
+			std::make_shared<bool>(false), message));
+
+		TEST_ASSERT(lastProgress == 1.0f);
+		TEST_ASSERT(offline.getChildFile("TheUsualSuspects-Synth-1000-AU-2.2.16-MacOS.zip").existsAsFile());
+		TEST_ASSERT(!offline.getChildFile("TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip").exists());
+		TEST_ASSERT(offline.getChildFile(OfflineFolder::g_manifest).existsAsFile());
+		TEST_ASSERT(offline.getChildFile("thumbnails/Synth-1000_thumbnail.png").loadFileAsString() == "picture");
+		TEST_ASSERT(offline.getChildFile("files/Synth-1000/presets/Factory.mid").loadFileAsString() == "factory bank");
+
+		// Nothing is fetched twice, and the same folder takes this system's builds as well.
+		TEST_ASSERT(pm.exportOffline(request, {}, {}, message));
+		TEST_ASSERT(message.find("0 builds") == 0 && message.find("1 were there already") != std::string::npos);
+
+		request.os = "windows";
+		request.arch = "x86_64";
+
+		TEST_ASSERT(pm.exportOffline(request, {}, {}, message));
+		TEST_ASSERT(offline.getChildFile("TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip").existsAsFile());
+
+		// What the folder says it holds, read back: where each build came from and when, and the
+		// product with its picture and its files as files in the folder.
+		{
+			std::vector<Asset> assets;
+			std::vector<Product> products;
+
+			TEST_ASSERT(OfflineFolder::read(offline.getFullPathName().toStdString(), assets, products, error));
+			TEST_ASSERT(assets.size() == 2);
+
+			for (const auto& asset : assets)
+			{
+				TEST_ASSERT(asset.channel == Channel::Public);
+				TEST_ASSERT(asset.listed == "2026-09-20 20:08");
+				TEST_ASSERT(asset.url.rfind("file:///", 0) == 0);
+			}
+
+			TEST_ASSERT(products.size() == 1);
+			TEST_ASSERT(products[0].name == "Synth 1000");
+			TEST_ASSERT(products[0].about == "The first synth Acme made.");
+			TEST_ASSERT(products[0].thumbnail.rfind("file:///", 0) == 0);
+			TEST_ASSERT(products[0].files.size() == 1 && products[0].files[0].files.size() == 1);
+			TEST_ASSERT(products[0].files[0].files[0].url.find("files/Synth-1000/presets/Factory.mid") != std::string::npos);
+		}
+
+		// The server gone, the folder is the catalog: the build installs from it, and so does what the
+		// product brings.
+		fixture.write("cache/2.2.16.json", R"({"assets":[]})");
+		root.getChildFile("server").deleteRecursively();
+
+		{
+			auto local = makeManager(false);
+			local.setLocalFolder(offline.getFullPathName().toStdString());
+
+			TEST_ASSERT(local.refresh(error));
+
+			const auto* asset = local.getCatalog().find("Synth-1000", "VST3", "2.2.16", "windows", "x86_64");
+			TEST_ASSERT(asset != nullptr);
+			TEST_ASSERT(local.getCatalog().findProduct("Synth-1000") != nullptr);
+
+			const auto target = root.getChildFile("plugins");
+			PluginInstaller installer;
+
+			TEST_ASSERT(installer.install(*asset, {}, target.getFullPathName().toStdString(), {}, message));
+			TEST_ASSERT(target.getChildFile("Synth-1000.vst3/Contents/binary").loadFileAsString() == "v1");
+
+			TEST_ASSERT(local.installAdditionalFiles(*asset, message));
+			TEST_ASSERT(data.getChildFile("The Usual Suspects/Synth-1000/presets/Factory.mid").loadFileAsString() == "factory bank");
+		}
+
+		// A folder of archives somebody put together by hand is read as well: public builds, a product
+		// named after them, and their variants with them rather than on rows of their own.
+		{
+			const auto plain = root.getChildFile("plain");
+			TEST_ASSERT(plain.createDirectory().wasOk());
+
+			const auto zip = offline.getChildFile("TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip");
+			TEST_ASSERT(zip.copyFileTo(plain.getChildFile(zip.getFileName())));
+			TEST_ASSERT(zip.copyFileTo(plain.getChildFile("TheUsualSuspects-Synth-1000FX-VST3-2.2.16-win64.zip")));
+			TEST_ASSERT(plain.getChildFile("readme.txt").replaceWithText("not a build"));
+
+			std::vector<Asset> assets;
+			std::vector<Product> products;
+
+			TEST_ASSERT(OfflineFolder::read(plain.getFullPathName().toStdString(), assets, products, error));
+			TEST_ASSERT(assets.size() == 2);
+			TEST_ASSERT(products.size() == 1 && products[0].product == "Synth-1000");
+
+			// And a folder with no build in it says so.
+			const auto empty = root.getChildFile("empty");
+			TEST_ASSERT(empty.createDirectory().wasOk());
+			TEST_ASSERT(!OfflineFolder::read(empty.getFullPathName().toStdString(), assets, products, error));
+		}
+
+		// A download kept by an install makes the same kind of folder, product and all - fetched from
+		// wherever the install fetched from, which is the offline folder here.
+		{
+			auto local = makeManager(false);
+			local.setLocalFolder(offline.getFullPathName().toStdString());
+			TEST_ASSERT(local.refresh(error));
+
+			const auto kept = root.getChildFile("kept");
+			local.getInstallPaths().setDownloadFolder(kept.getFullPathName().toStdString());
+
+			const auto* asset = local.getCatalog().find("Synth-1000", "VST3", "2.2.16", "windows", "x86_64");
+			TEST_ASSERT(asset != nullptr);
+
+			PluginInstaller installer;
+			installer.setOnDownloaded(local.keepDownload(*asset));
+
+			TEST_ASSERT(installer.install(*asset, {}, root.getChildFile("plugins2").getFullPathName().toStdString(), {}, message));
+
+			TEST_ASSERT(kept.getChildFile("TheUsualSuspects-Synth-1000-VST3-2.2.16-win64.zip").existsAsFile());
+			TEST_ASSERT(kept.getChildFile("files/Synth-1000/presets/Factory.mid").loadFileAsString() == "factory bank");
+
+			std::vector<Asset> assets;
+			std::vector<Product> products;
+
+			TEST_ASSERT(OfflineFolder::read(kept.getFullPathName().toStdString(), assets, products, error));
+			TEST_ASSERT(assets.size() == 1 && assets[0].listed == "2026-09-20 20:08");
+			TEST_ASSERT(products.size() == 1 && products[0].name == "Synth 1000");
+
+			// Nothing is kept while no folder is set.
+			local.getInstallPaths().setDownloadFolder({});
+			TEST_ASSERT(!local.keepDownload(*asset));
+		}
+
+		setDataFolder({});
 	}
 
 	// What the header button offers, and what it must not offer: a build older than the one
@@ -2917,7 +3478,7 @@ namespace
 
 		TEST_ASSERT(programs.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		Asset console;
 		console.product = "OsirusTestConsole";
@@ -2994,7 +3555,57 @@ namespace
 			TEST_ASSERT(pm.getInstalledVersion("OsirusTestConsole", "Standalone").empty());
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
+		dir.deleteRecursively();
+	}
+
+	// What the Launch button of a Standalone column starts (BUG-10605): a standalone app, which is named
+	// after its product. A test console is installed just the same but named after something else, and
+	// wants arguments to do anything, so there is nothing to start.
+	void testOnlyAProgramNamedAfterItsProductIsStartable()
+	{
+		const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+			.getChildFile("pluginManagerTest-start-" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+
+		const auto programs = dir.getChildFile("programs");
+
+		TEST_ASSERT(programs.createDirectory().wasOk());
+
+		setSettingsFolder(dir.getFullPathName().toStdString());
+
+		{
+			PluginManager pm(false);
+
+			pm.getInstallPaths().set(PluginFormat::Standalone, programs.getFullPathName().toStdString());
+
+			const auto app = PlatformUtils::pluginFileName("Synth-1000", PluginFormat::Standalone);
+
+			for (const auto& [product, file] : {std::make_pair(std::string("Synth-1000"), app),
+			                                    std::make_pair(std::string("OsirusTestConsole"), std::string("virusTestConsole.exe"))})
+			{
+				const auto folder = juce::File(juce::String(pm.getInstallPath(product, "Standalone")));
+
+				TEST_ASSERT(folder.createDirectory().wasOk());
+				TEST_ASSERT(folder.getChildFile(juce::String(file)).replaceWithText("program"));
+
+				Asset asset;
+				asset.product = product;
+				asset.format = "Standalone";
+				asset.version = "2.2.31";
+
+				pm.recordInstall(asset, {file});
+			}
+
+			TEST_ASSERT(pm.getStartableProgram("Synth-1000") ==
+				programs.getChildFile("Synth-1000").getChildFile(juce::String(app)).getFullPathName().toStdString());
+
+			TEST_ASSERT(pm.isInstalled("OsirusTestConsole", "Standalone"));
+			TEST_ASSERT(pm.getStartableProgram("OsirusTestConsole").empty());
+
+			TEST_ASSERT(pm.getStartableProgram("Synth-2000").empty());
+		}
+
+		setSettingsFolder({});
 		dir.deleteRecursively();
 	}
 
@@ -3010,7 +3621,7 @@ namespace
 		const auto pluginFolder = programs.getChildFile("Synth-1000");
 		TEST_ASSERT(pluginFolder.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(fixture.dir.getChildFile("settings").getFullPathName().toStdString());
+		setSettingsFolder(fixture.dir.getChildFile("settings").getFullPathName().toStdString());
 
 		// What an install into the default location leaves, from the reporter's installed.json: the
 		// effect build's program in the plugin's folder, not in one named after itself. The default
@@ -3050,7 +3661,7 @@ namespace
 			TEST_ASSERT(pm.getInstalledVersion("Synth-1000FX", "Standalone") == "2.2.19");
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 	}
 
 	// The case behind most of the questions about effect builds (BUG-10488): the plugin is up to date and
@@ -3084,7 +3695,7 @@ namespace
 		const auto plugins = fixture.dir.getChildFile("vst3");
 		TEST_ASSERT(plugins.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(fixture.dir.getChildFile("settings").getFullPathName().toStdString());
+		setSettingsFolder(fixture.dir.getChildFile("settings").getFullPathName().toStdString());
 
 		const auto installed = [&](const std::string& _product, const std::string& _version)
 		{
@@ -3138,7 +3749,7 @@ namespace
 			// what the group it sits in says: an upgrade.
 			const auto fxInstalled = pm.isInstalled("Prototype-9FX", "VST3");
 			TEST_ASSERT(fxInstalled);
-			TEST_ASSERT(includesFxBuild(true, false, fxInstalled));
+			TEST_ASSERT(includesBuild(true, false, fxInstalled));
 			TEST_ASSERT(combineInstallActions(plugin, fx) == InstallAction::Upgrade);
 
 			// And that upgrade fetches the effect build alone, not the plugin that is current (BUG-10486).
@@ -3152,7 +3763,7 @@ namespace
 			TEST_ASSERT(actionOf("Prototype-9FX") == InstallAction::Reinstall);
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 	}
 
 	void testUninstallTakesWhatTheArchiveBrought()
@@ -3164,7 +3775,7 @@ namespace
 
 		TEST_ASSERT(plugins.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		{
 			PluginManager pm(false);
@@ -3232,7 +3843,7 @@ namespace
 			TEST_ASSERT(plugins.getChildFile("changelog_Synth-2000.txt").exists());
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		dir.deleteRecursively();
 	}
 
@@ -3250,7 +3861,7 @@ namespace
 		TEST_ASSERT(oldDir.createDirectory().wasOk());
 		TEST_ASSERT(newDir.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		{
 			PluginManager pm(false);
@@ -3326,7 +3937,7 @@ namespace
 			TEST_ASSERT(oldDir.getChildFile("changelog_Synth-2000.txt").exists());
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		dir.deleteRecursively();
 	}
 
@@ -3372,7 +3983,7 @@ namespace
 
 		TEST_ASSERT(dir.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		const auto file = juce::File(juce::String(PlatformUtils::getSettingsPath("credentials.xml")));
 
@@ -3439,7 +4050,7 @@ namespace
 			TEST_ASSERT(reopened.get(Channel::Donators, "rack-a-100").password == "plaintext1");
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		dir.deleteRecursively();
 	}
 
@@ -3462,7 +4073,7 @@ namespace
 		TEST_ASSERT(elsewhere.createDirectory().wasOk());
 		TEST_ASSERT(chosen.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		// Standing in for a standard location of this system, because a test must not install into
 		// one of the real ones - and on the machine this runs on there may be a plugin in it.
@@ -3572,7 +4183,17 @@ namespace
 		TEST_ASSERT(!real.empty());
 		TEST_ASSERT(real.front() == PlatformUtils::getDefaultPluginPath(PluginFormat::VST3));
 
-		PlatformUtils::setSettingsFolder({});
+#if JUCE_MAC
+		// The machine-wide folder is the default, and the user's own, the default until 2.2.28, is
+		// still looked in: everything installed before then is there (BUG-10526).
+		const auto userVst3 = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+			.getChildFile("Library/Audio/Plug-Ins/VST3").getFullPathName().toStdString();
+
+		TEST_ASSERT(real.front() == "/Library/Audio/Plug-Ins/VST3");
+		TEST_ASSERT(std::find(real.begin(), real.end(), userVst3) != real.end());
+#endif
+
+		setSettingsFolder({});
 		dir.deleteRecursively();
 	}
 
@@ -3629,7 +4250,7 @@ namespace
 		TEST_ASSERT(plugins.getChildFile("Synth-1000.vst3/Contents").createDirectory().wasOk());
 		TEST_ASSERT(plugins.getChildFile("changelog_Synth-1000.txt").replaceWithText("notes"));
 
-		PlatformUtils::setSettingsFolder(root.getFullPathName().toStdString());
+		setSettingsFolder(root.getFullPathName().toStdString());
 
 		{
 			PluginManager pm(false);
@@ -3666,7 +4287,7 @@ namespace
 			TEST_ASSERT(!pm.isInstalled("Synth-1000FX", "VST3"));
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 		root.deleteRecursively();
 	}
 
@@ -3817,7 +4438,7 @@ namespace
 
 		TEST_ASSERT(dir.createDirectory().wasOk());
 
-		PlatformUtils::setSettingsFolder(dir.getFullPathName().toStdString());
+		setSettingsFolder(dir.getFullPathName().toStdString());
 
 		const auto file = juce::File(juce::String(PlatformUtils::getSettingsPath("settings.xml")));
 
@@ -3886,7 +4507,7 @@ namespace
 			TEST_ASSERT(written2.contains("/x"));
 		}
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
 
 		dir.deleteRecursively();
 	}
@@ -4009,7 +4630,7 @@ namespace
 
 		// Its own folder, or writing down an install would land in the settings of whoever is
 		// running this.
-		PlatformUtils::setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
+		setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
 
 		// A catalog that knows Synth-1000, because which product a build belongs to is what decides
 		// this, and a console is not a product of its own.
@@ -4058,7 +4679,113 @@ namespace
 
 		TEST_ASSERT(!data.getChildFile("The Usual Suspects/Prototype-9").exists());
 
-		PlatformUtils::setSettingsFolder({});
+		setSettingsFolder({});
+		setDataFolder({});
+		root.deleteRecursively();
+	}
+
+	// Whether a product has a ROM (BUG-10495): with nothing anywhere a plugin looks, there is none
+	// whatever the plugin said; with a file, it is unknown until the plugin started, and then it is what
+	// the plugin said - unless a file arrived after a start that found nothing.
+	void testRomState()
+	{
+		const Fixture fixture;
+
+		const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+			.getChildFile("pluginManagerTest-romstate-" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+
+		const auto plugins = root.getChildFile("plugins");
+		const auto data = root.getChildFile("data");
+
+		setDataFolder(data.getFullPathName().toStdString());
+		setSettingsFolder(root.getChildFile("settings").getFullPathName().toStdString());
+
+		auto pm = makeManager(true);
+		std::string error;
+		TEST_ASSERT(pm.refresh(error));
+
+		using RomState = PluginManager::RomState;
+
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::NotInstalled);
+
+		pm.getInstallPaths().set(PluginFormat::VST3, plugins.getFullPathName().toStdString());
+
+		const auto binaryFolder = plugins.getChildFile("Synth-1000.vst3/Contents/x86_64-win");
+		TEST_ASSERT(binaryFolder.createDirectory().wasOk());
+		TEST_ASSERT(binaryFolder.getChildFile("Synth-1000.vst3").replaceWithText("x"));
+
+		const auto product = data.getChildFile("The Usual Suspects/Synth-1000");
+		const auto roms = product.getChildFile("roms");
+		TEST_ASSERT(roms.createDirectory().wasOk());
+
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Missing);
+
+		// Beside the plugin's binary counts as much as the ROM folder, and so does the folder the plugin is
+		// in, where only a file with the extension of a ROM counts: changelogs lie there as well.
+		const auto beside = binaryFolder.getChildFile("firmware.bin");
+		TEST_ASSERT(beside.replaceWithText("rom"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Unchecked);
+		TEST_ASSERT(beside.deleteFile());
+
+		TEST_ASSERT(plugins.getChildFile("changelog_Synth-1000.txt").replaceWithText("changes"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Missing);
+
+		const auto nextToIt = plugins.getChildFile("upper.BIN");
+		TEST_ASSERT(nextToIt.replaceWithText("rom"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Unchecked);
+		TEST_ASSERT(nextToIt.deleteFile());
+
+		const auto rom = roms.getChildFile("firmware.bin");
+		TEST_ASSERT(rom.replaceWithText("rom"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Unchecked);
+
+		const auto status = product.getChildFile("config/romStatus.json");
+		TEST_ASSERT(status.getParentDirectory().createDirectory().wasOk());
+
+		TEST_ASSERT(status.replaceWithText(R"({"valid":true})"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Valid);
+
+		// The plugin rejected what is there, which has been there since before it started.
+		const auto earlier = juce::Time::getCurrentTime() - juce::RelativeTime::hours(1);
+		TEST_ASSERT(rom.setLastModificationTime(earlier));
+		rom.setCreationTime(earlier);	// not on every system, where it is the time of the line above, which is earlier still
+
+		TEST_ASSERT(status.replaceWithText(R"({"valid":false})"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Rejected);
+
+		// A ROM put there since has not been tried. A copy keeps the date it was written, so it is the
+		// date it arrived that says so.
+		TEST_ASSERT(status.setLastModificationTime(juce::Time::getCurrentTime() - juce::RelativeTime::minutes(1)));
+
+		const auto copied = roms.getChildFile("copied.bin");
+		TEST_ASSERT(copied.replaceWithText("rom"));
+		TEST_ASSERT(copied.setLastModificationTime(earlier));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Unchecked);
+
+		// With every file gone there is none, unless the plugin said it found one: it knows places this
+		// does not.
+		TEST_ASSERT(rom.deleteFile() && copied.deleteFile());
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Missing);
+
+		TEST_ASSERT(status.replaceWithText(R"({"valid":true})"));
+		TEST_ASSERT(pm.romState("Synth-1000") == RomState::Valid);
+
+#ifndef _WIN32
+		// A folder the system will not list is not a folder without a ROM: that is what macOS does to a
+		// program that lost its access to Documents, and it read as every ROM missing. Not as root, which
+		// lists anything.
+		if (geteuid() != 0)
+		{
+			const auto path = product.getFullPathName().toStdString();
+			TEST_ASSERT(chmod(path.c_str(), 0) == 0);
+			const auto state = pm.romState("Synth-1000");
+			TEST_ASSERT(chmod(path.c_str(), S_IRWXU) == 0);
+			TEST_ASSERT(state == RomState::Unreadable);
+			TEST_ASSERT(pm.romState("Synth-1000") == RomState::Valid);
+		}
+#endif
+
+		setSettingsFolder({});
 		setDataFolder({});
 		root.deleteRecursively();
 	}
@@ -4140,6 +4867,24 @@ namespace
 
 int main()
 {
+	const auto run = juce::File::getSpecialLocation(juce::File::tempDirectory)
+		.getNonexistentChildFile("pluginManagerTest-run", {}, false);
+
+	g_runSettings = run.getChildFile("settings").getFullPathName().toStdString();
+	g_runData = run.getChildFile("data").getFullPathName().toStdString();
+
+	if (!juce::File(g_runSettings).createDirectory().wasOk() || !juce::File(g_runData).createDirectory().wasOk())
+	{
+		std::cerr << "Cannot create " << run.getFullPathName() << '\n';
+		return 1;
+	}
+
+	setSettingsFolder({});
+	setDataFolder({});
+
+	// Gone however the run ends.
+	struct Cleanup { juce::File dir; ~Cleanup() { dir.deleteRecursively(); } } cleanup{run};
+
 	try
 	{
 		testPluginAsset();
@@ -4153,6 +4898,7 @@ int main()
 		testInstallActions();
 		testPairedInstallActions();
 		testEffectBuildIsIncludedWhenAskedForOrInstalled();
+		testAColumnOffersWhatIsIncluded();
 		testAColumnFetchesOnlyWhatNeedsIt();
 		testDirectoryIndex();
 		testDirectoryIndexDoesNotDuplicate();
@@ -4166,6 +4912,7 @@ int main()
 		testUniversalMatchesAnyArch();
 		testChannelPreference();
 		testAddProductsSkipsKnown();
+		testSetProductsMergesRepeated();
 		testAddProductsKeepsTheFirstCategory();
 		testProductsSortByManufacturerThenYear();
 		testACategoryIsReadFromTheProductLists();
@@ -4173,6 +4920,7 @@ int main()
 
 		testATeamLoginThatIsTurnedOffIsNotSent();
 		testElevatedCopiesAreCollectedAndRecordedOnlyWhenMade();
+		testEachCopyOfABatchReports();
 		testOnlyACopyThatNeedsRightsIsCollected();
 		testHttpDatesBecomeSeconds();
 		testARateLimitedRequestWaitsAsLongAsItIsTold();
@@ -4206,6 +4954,7 @@ int main()
 		testPerProductPathsWin();
 		testUninstallRemovesWhatWasInstalled();
 		testAProgramKeepsTheNameItWasBuiltUnder();
+		testOnlyAProgramNamedAfterItsProductIsStartable();
 		testAnEffectProgramIsFoundBesideItsPlugin();
 		testAnInstalledEffectBuildKeepsUpWithItsPlugin();
 		testUninstallTakesWhatTheArchiveBrought();
@@ -4216,7 +4965,10 @@ int main()
 		testElevatedWorker();
 		testSeveralRemovalsAreOneRun();
 		testAProgramIsFoundWithoutKnowingItsName();
+		testBuildFilesAreNotTheUsers();
 		testAnUpdateKeepsWhatTheUserPutInTheBundle();
+		testAnOfflineFolder();
+		testRomState();
 		testTheTeamLoginFlagSurvivesBeingWrittenBack();
 		testBackupAndRestoreOfADataFolder();
 		testBackupsGoWhereTheyArePointed();
@@ -4230,6 +4982,8 @@ int main()
 		testSettingsKeepWhatTheyDoNotOwn();
 		testAChangelogIsReadPerProductAndVersion();
 		testAChangelogComesFromTheNewestPlaceThereIsOne();
+		testMarkdownBecomesRml();
+		testAReadmeComesFromTheBuildsOrThePublicRepository();
 		testAdditionalFilesGoIntoTheDataFolder();
 		testACopyWithoutAVersionIsJudgedByItsDate();
 		testAProductWithAnOlderInstallHasAnUpdate();

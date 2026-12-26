@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <random>
 
 #include "fakeAudioDevice.h"
 #include "pluginHost.h"
@@ -9,6 +10,15 @@
 #include "baseLib/commandline.h"
 #include "baseLib/filesystem.h"
 #include "baseLib/os.h"
+
+#if defined(__APPLE__)
+// CoreFoundation's header clashes with juce::Point, -messageloop needs this one function
+extern "C"
+{
+	extern const void* const kCFRunLoopDefaultMode;
+	int32_t CFRunLoopRunInMode(const void* _mode, double _seconds, unsigned char _returnAfterSourceHandled);
+}
+#endif
 
 namespace
 {
@@ -112,7 +122,15 @@ int main(const int _argc, char* _argv[])
 		Logger::writeToLog("Usage:\n"
 			"pluginTester -plugin <pathToPlugin> [-seconds n -blocks n -blocksize n -samplerate x -forever -repeat n]\n"
 			"             [-loadstate <file> -dumpstate <file> -editor -notes <seconds> -wav <file>]\n"
+			"             [-listparams -paramtexts]\n"
+			"             [-flood n -floodonly <texts> -floodskip <texts> -seed n]\n"
 			"\n"
+			"-flood      gives n automatable parameters, all for 0, a random value before every block, one after the\n"
+			"            other, as a host that writes all automation at once does. -floodonly / -floodskip take / leave\n"
+			"            out those whose name contains one of the texts, separated by |. -seed changes the values\n"
+			"-listparams lists the parameters as a host sees them, the names -script takes\n"
+			"-paramtexts parses the text of each parameter's minimum, middle and maximum back as a host does with a\n"
+			"            typed value, lists those that do not come back the same\n"
 			"-loadstate  loads a state written by -dumpstate before the blocks are processed\n"
 			"-dumpstate  writes the plugin state after the blocks, the last repeat wins. Fails if it holds no device\n"
 			"            state, which is the case without a ROM or before the firmware booted. The host wraps the\n"
@@ -234,6 +252,34 @@ int main(const int _argc, char* _argv[])
 			Logger::writeToLog("Loaded state from " + loadState);
 		}
 
+		// -listparams: the parameters as a host sees them, the names -script takes
+		if (cmdLine.contains("listparams"))
+		{
+			for (auto* p : processor.getParameters())
+				Logger::writeToLog(String(p->getParameterIndex()) + ": " + p->getName(128));
+		}
+
+		// -paramtexts: the text of each parameter's minimum, middle and maximum, parsed back as a host does with a
+		// value that the user types
+		if (cmdLine.contains("paramtexts"))
+		{
+			int failed = 0;
+			for (auto* p : processor.getParameters())
+			{
+				for (const float v : {0.0f, 0.5f, 1.0f})
+				{
+					const auto text = p->getText(v, 128);
+					const auto back = p->getText(p->getValueForText(text), 128);
+					if (back == text)
+						continue;
+					++failed;
+					Logger::writeToLog(p->getName(128) + ": \"" + text + "\" parses back as \"" + back + "\"");
+				}
+			}
+			const auto count = processor.getParameters().size() * 3;
+			Logger::writeToLog("paramtexts: " + String(failed) + " of " + String(count) + " texts do not parse back");
+		}
+
 		// declared after the host, so it is deleted before the plugin: a processor must not be deleted while its editor exists
 		std::unique_ptr<AudioProcessorEditor> editor;
 
@@ -312,6 +358,7 @@ int main(const int _argc, char* _argv[])
 		const auto direct = notePeriod > 0 || !wavFile.empty();
 
 		AudioBuffer<float> buffer(static_cast<int>(std::max(numIns, numOuts)), blocksize);
+		std::vector<MidiMessage> scriptMidi;	// -script noteon/noteoff/syx, sent at the start of the next block
 		AudioBuffer<float> recording(2, wavFile.empty() ? 0 : blocks * blocksize);
 		MidiBuffer midi;
 
@@ -325,6 +372,10 @@ int main(const int _argc, char* _argv[])
 
 			buffer.clear();
 			midi.clear();
+
+			for (const auto& m : scriptMidi)
+				midi.addEvent(m, 0);
+			scriptMidi.clear();
 
 			const auto blockStart = static_cast<int64_t>(_block) * blocksize;
 
@@ -348,11 +399,180 @@ int main(const int _argc, char* _argv[])
 
 		int lastPercent = -1;
 
-		char temp[64];
+		char temp[128];
+
+		// Optional scripted parameter test:
+		//   -script "<block>:<ParamName>=<value>;..."   set unnormalized parameter values at given blocks
+		//                                               (pseudo-param "sine=<hz>,<amp>" feeds a sine input,
+		//                                               "noteon=<key>" / "noteoff=<key>" play a note on channel 1
+		//                                               and "syx=<file>" sends the SysEx in a file, all three
+		//                                               with -wav or -notes only)
+		//   -rmsevery <n>                               print output RMS every n blocks
+		const auto script = cmdLine.get("script");
+		const auto rmsEvery = cmdLine.getInt("rmsevery", 0);
+		const auto messageLoopMs = cmdLine.getInt("messageloop", 0);
+
+		struct ScriptEvent { int block; std::string name; std::string value; };
+		std::vector<ScriptEvent> scriptEvents;
+		{
+			std::istringstream ss(script);
+			std::string item;
+			while (std::getline(ss, item, ';'))
+			{
+				const auto colon = item.find(':');
+				const auto eq = item.find('=', colon == std::string::npos ? 0 : colon);
+				if (colon == std::string::npos || eq == std::string::npos)
+					continue;
+				scriptEvents.push_back({std::atoi(item.substr(0, colon).c_str()),
+					item.substr(colon + 1, eq - colon - 1), item.substr(eq + 1)});
+			}
+		}
+
+		auto setParam = [&](const std::string& _name, const std::string& _value)
+		{
+			for (auto* p : pluginHost.getCurrentProcessor()->getParameters())
+			{
+				if (p->getName(128).toStdString() != _name)
+					continue;
+				auto* rp = dynamic_cast<RangedAudioParameter*>(p);
+				const auto norm = rp ? rp->convertTo0to1(std::stof(_value)) : std::stof(_value);
+				p->setValueNotifyingHost(norm);
+				(void)snprintf(temp, sizeof(temp), "script: set '%s' = %s (norm %.4f)", _name.c_str(), _value.c_str(), norm);
+				Logger::writeToLog(temp);
+				return;
+			}
+			Logger::writeToLog("script: parameter not found: " + String(_name));
+		};
+
+		float sineHz = 0.f, sineAmp = 0.f;
+		double sinePhase = 0;
+		double rmsAcc = 0;
+		long rmsCount = 0;
+
+		// -flood, see the usage
+		std::vector<AudioProcessorParameter*> floodParams;
+		const auto floodCount = cmdLine.getInt("flood", 0);
+		std::mt19937 floodRandom(static_cast<uint32_t>(cmdLine.getInt("seed", 1) + repeatIdx));
+		size_t floodNext = 0;
+
+		auto nameMatches = [](const String& _name, const std::string& _texts)
+		{
+			StringArray texts;
+			texts.addTokens(String(_texts), "|", "");
+			for (const auto& t : texts)
+			{
+				if (t.isNotEmpty() && _name.contains(t))
+					return true;
+			}
+			return false;
+		};
+
+		if (cmdLine.contains("flood"))
+		{
+			const auto only = cmdLine.get("floodonly");
+			const auto skip = cmdLine.get("floodskip");
+
+			for (auto* p : processor.getParameters())
+			{
+				const auto name = p->getName(128);
+				if (p->isAutomatable() && (only.empty() || nameMatches(name, only)) && !nameMatches(name, skip))
+					floodParams.push_back(p);
+			}
+			Logger::writeToLog("flood: " + String(floodParams.size()) + " parameters");
+		}
+
+		const auto floodBlock = floodCount > 0 ? std::min(static_cast<size_t>(floodCount), floodParams.size())
+			: floodParams.size();
+		std::uniform_real_distribution<float> floodValue(0.0f, 1.0f);
 
 		for (int i=0; i<blocks; ++i)
 		{
+			for (size_t f = 0; f < floodBlock; ++f)
+				floodParams[floodNext++ % floodParams.size()]->setValue(floodValue(floodRandom));
+
+			for (const auto& ev : scriptEvents)
+			{
+				if (ev.block != i)
+					continue;
+				if (ev.name == "sine")
+					(void)sscanf(ev.value.c_str(), "%f,%f", &sineHz, &sineAmp);
+				else if (ev.name == "noteon")
+					scriptMidi.push_back(MidiMessage::noteOn(1, std::atoi(ev.value.c_str()), static_cast<uint8>(100)));
+				else if (ev.name == "noteoff")
+					scriptMidi.push_back(MidiMessage::noteOff(1, std::atoi(ev.value.c_str())));
+				else if (ev.name == "syx")
+				{
+					std::vector<uint8_t> syx;
+					if (!baseLib::filesystem::readFile(syx, ev.value))
+						return error("Failed to read " + ev.value);
+					for (size_t b = 0; b < syx.size(); ++b)
+					{
+						if (syx[b] != 0xf0)
+							continue;
+						const auto e = std::find(syx.begin() + static_cast<std::ptrdiff_t>(b), syx.end(), 0xf7);
+						if (e == syx.end())
+							break;
+						const auto end = static_cast<size_t>(e - syx.begin());
+						scriptMidi.push_back(MidiMessage::createSysExMessage(syx.data() + b + 1, static_cast<int>(end - b - 1)));
+						b = end;
+					}
+				}
+				else
+					setParam(ev.name, ev.value);
+			}
+
+			// the sine input goes through the audio device; -notes and -wav process their own buffer
+			if (!direct)
+			{
+				auto& deviceBuffer = audioDevice.getBuffer();
+				if (sineAmp > 0.f)
+				{
+					for (int s = 0; s < deviceBuffer.getNumSamples(); ++s)
+					{
+						const auto v = static_cast<float>(sineAmp * std::sin(sinePhase));
+						sinePhase += 2.0 * 3.14159265358979 * sineHz / samplerate;
+						for (int c = 0; c < deviceBuffer.getNumChannels(); ++c)
+							deviceBuffer.setSample(c, s, v);
+					}
+				}
+				else if (!script.empty())
+					deviceBuffer.clear();
+			}
+
 			processBlock(i);
+
+			// -messageloop <ms>: lets the message thread run between blocks, timers and async callbacks included, as
+			// it does in a host
+			if (messageLoopMs > 0)
+			{
+#if defined(__APPLE__)
+				CFRunLoopRunInMode(kCFRunLoopDefaultMode, messageLoopMs / 1000.0, false);
+#elif JUCE_MODAL_LOOPS_PERMITTED
+				MessageManager::getInstance()->runDispatchLoopUntil(messageLoopMs);
+#endif
+			}
+
+			if (rmsEvery > 0)
+			{
+				const auto& out = direct ? buffer : audioDevice.getBuffer();
+				for (int c = 0; c < out.getNumChannels(); ++c)
+					for (int s = 0; s < out.getNumSamples(); ++s)
+					{
+						const auto v = out.getSample(c, s);
+						rmsAcc += static_cast<double>(v) * v;
+						++rmsCount;
+					}
+				if ((i + 1) % rmsEvery == 0)
+				{
+					(void)snprintf(temp, sizeof(temp), "block %4d rms %.6f", i + 1, std::sqrt(rmsAcc / static_cast<double>(rmsCount)));
+					Logger::writeToLog(temp);
+					rmsAcc = 0;
+					rmsCount = 0;
+				}
+			}
+
+			if (rmsEvery)
+				continue;
 
 			const auto percent = i * 100 / blocks;
 

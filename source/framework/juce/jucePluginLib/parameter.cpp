@@ -1,5 +1,7 @@
 #include "parameter.h"
 
+#include <algorithm>
+
 #include "controller.h"
 
 namespace pluginLib
@@ -20,7 +22,9 @@ namespace pluginLib
 		m_range.end = static_cast<float>(m_desc.range.getEnd());
 		m_range.interval = m_desc.step ? static_cast<float>(m_desc.step) : (m_desc.isDiscrete || m_desc.isBool ? 1.0f : 0.0f);
 
-		m_value.setValue(m_range.start);
+		// A host reads the value before the device reported it, and a CLAP host (Bitwig) later sends what it read
+		// back: starting on the minimum, a master volume came up at 0
+		m_value.setValue(clampValue(Parameter::getDefault()));
 		m_value.addListener(this);
 
 		g_aliveParameters.insert(this);
@@ -242,7 +246,7 @@ namespace pluginLib
 
     bool Parameter::isMetaParameter() const
     {
-	    return !m_derivedParameters.empty();
+	    return m_desc.isMeta || !m_derivedParameters.empty();
     }
 
     void Parameter::setValue(const float _newValue)
@@ -291,6 +295,9 @@ namespace pluginLib
 			else
 			{
 				m_value.setValue(clampedValue);
+
+				if (!notifyHost)
+					m_controller.onPresetValueChanged(*this);
 			}
 		}
 
@@ -333,10 +340,10 @@ namespace pluginLib
 
 	float Parameter::getValueForText(const juce::String& _text) const
 	{
-		auto res = m_desc.valueList.textToValue(std::string(_text.getCharPointer()));
-		if(m_desc.range.getStart() < 0)
-			res += m_desc.range.getStart();
-		return convertTo0to1(static_cast<float>(res));
+		// the value list counts from a minimum below zero, as in getText(). Signed, a negative value wrapped around to
+		// the maximum
+		const auto index = static_cast<int>(m_desc.valueList.textToValue(std::string(_text.getCharPointer())));
+		return convertTo0to1(static_cast<float>(index + std::min(0, m_desc.range.getStart())));
 	}
 
 	ParamValue Parameter::getDefault() const

@@ -29,9 +29,9 @@ namespace pluginManager
 
 		// Everywhere a build of this format is normally kept on this system, the default above
 		// first. For finding one that is already installed, which is nowhere near guaranteed to be
-		// in the one folder this would install it to: macOS keeps most plugins in the system
-		// /Library/Audio/Plug-Ins while the default here is the user's own, Linux has a /usr tree
-		// beside the ~/.vst3 default, and VST2 never had a standard place anywhere.
+		// in the one folder this would install it to: macOS has the user's own ~/Library/Audio/Plug-Ins
+		// as well as the system one that is the default here, Linux has a /usr tree beside the
+		// ~/.vst3 default, and VST2 never had a standard place anywhere.
 		//
 		// Only for looking. Where an install goes is still the location the settings name, and that
 		// folder is searched before any of these - see PluginManager::locateInstalled.
@@ -57,6 +57,11 @@ namespace pluginManager
 		// Where the plugin itself will look for its ROM: Documents/The Usual Suspects/<product>/roms/.
 		// _product as for dataFolder.
 		static std::string romFolder(const std::string& _product);
+
+		// Whether the system refuses to list a folder that is there. macOS does that to a program that
+		// was not given access to Documents, or whose access went stale: an unsigned build loses it on
+		// every rebuild, and nothing tells the program apart from the folder being empty.
+		static bool isListingDenied(const std::string& _folder);
 
 		// Everything this program keeps per installation lives under here: the settings in config/,
 		// the backups in backups/. Ends with a separator. --settings moves all of it together,
@@ -101,5 +106,10 @@ namespace pluginManager
 		// left empty by some of our builds (a CLAP has no version resource), which is why only a
 		// name that is there and is not ours counts. An ELF names nobody, so on Linux this is empty.
 		static std::string otherMaker(const std::string& _path);
+
+		// _path beneath _root, and nothing outside it: empty for one that is absolute, names a drive or
+		// climbs out with "..". The lists that name such paths come from a server or from a folder
+		// somebody handed over, and a "../../" in one must not be able to write anywhere else on the disk.
+		static std::string inside(const std::string& _root, const std::string& _path);
 	};
 }

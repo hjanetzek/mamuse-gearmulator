@@ -55,7 +55,7 @@ namespace
 
 namespace xtJucePlugin
 {
-	Controller::Controller(AudioPluginAudioProcessor& p, const unsigned char _deviceId) : pluginLib::Controller(p, "parameterDescriptions_xt.json"), m_deviceId(_deviceId)
+	Controller::Controller(AudioPluginAudioProcessor& p, const unsigned char _deviceId) : wJucePlugin::Controller(p, "parameterDescriptions_xt.json", _deviceId)
 		, m_waveData(*this, p.getDataFolder(false) + "wavetables/")
 	{
 	    registerParams(p);
@@ -156,25 +156,43 @@ namespace xtJucePlugin
 			requestSingle(isMultiMode() ? xt::LocationH::SingleEditBufferMultiMode : xt::LocationH::SingleEditBufferSingleMode, 0);
 	}
 
-	void Controller::setBulkTransfer(const bool _bulk)
-	{
-		if(_bulk)
-		{
-			++m_bulkTransferCount;
-			return;
-		}
-
-		if(!m_bulkTransferCount || --m_bulkTransferCount)
-			return;
-
-		requestAllPatches();
-	}
-
 	void Controller::sendMulti(const synthLib::SysexBuffer& _sysex)
 	{
 		auto data = _sysex;
+
+		// A Multi of an older OS has one data byte less. The firmware reads 256 data bytes whatever the length, the
+		// last one is unused: add it, our state takes only a Multi of the full size
+		if(data.size() == std::tuple_size_v<xt::State::Multi> - 1)
+			data.insert(data.end() - 2, 0);
+
+		if(data.size() != std::tuple_size_v<xt::State::Multi>)
+			return;
+
+		// the firmware loads a Multi into the edit buffer only from location 0 and ignores any other
 		data[wLib::IdxBuffer] = static_cast<uint8_t>(xt::LocationH::MultiDumpMultiEditBuffer);
+		data[wLib::IdxLocation] = 0;
 		data[wLib::IdxDeviceId] = m_deviceId;
+
+		// The firmware converts a Multi of an older OS when it reads it from its memory, any part status other than
+		// off becomes on. A Multi sent to the edit buffer stays as it is, and a part with status 2 plays nothing
+		auto* multi = &data[xt::SysexIndex::IdxMultiParamFirst];
+		auto& newFormat = multi[static_cast<uint32_t>(xt::MultiParameter::NewFormat)];
+
+		if(!newFormat)
+		{
+			newFormat = 1;
+
+			constexpr auto instSize = static_cast<uint32_t>(xt::MultiParameter::Inst1First)
+				- static_cast<uint32_t>(xt::MultiParameter::Inst0First);
+
+			for(uint32_t i=0; i<getPartCount(); ++i)
+			{
+				auto& status = multi[static_cast<uint32_t>(xt::MultiParameter::Inst0Status) + i * instSize];
+				if(status)
+					status = 1;
+			}
+		}
+
 		xt::State::updateChecksum(data, xt::SysexIndex::IdxMultiChecksumStart);
 		pluginLib::Controller::sendSysEx(data);
 
@@ -191,26 +209,6 @@ namespace xtJucePlugin
 	uint8_t Controller::getPartCount() const
 	{
 		return 8;
-	}
-
-	std::vector<uint8_t> Controller::getPartsForMidiChannel(const uint8_t _channel)
-	{
-		if (!isMultiMode())
-			return {0};
-
-		std::vector<uint8_t> parts;
-
-		for (uint8_t p=0; p<getPartCount(); ++p)
-		{
-			char paramName[16];
-			(void)snprintf(paramName, std::size(paramName), "MI%dMidiChannel", static_cast<int>(p));
-			auto* param = getParameter(paramName, 0);
-			assert(param && "parameter not found");
-			const auto v = param->getUnnormalizedValue();
-			if (v < 2 || v - 2 == _channel)	// omni, global, 0, 1, ....
-				parts.push_back(p);
-		}
-		return parts;
 	}
 
 	std::string Controller::getSingleName(const pluginLib::MidiPacket::ParamValues& _values) const
@@ -246,6 +244,10 @@ namespace xtJucePlugin
 	    }
 	    else if(bank == static_cast<uint8_t>(xt::LocationH::SingleEditBufferMultiMode))
 	    {
+			// the location is the part, a dump that names one we do not have is ignored
+			if(prog >= m_singleEditBuffers.size())
+				return;
+
 		    m_singleEditBuffers[prog] = patch;
 
     		if (isMultiMode())
@@ -338,17 +340,7 @@ namespace xtJucePlugin
 	    }
 	    else if(name == midiPacketName(SingleParameterChange))
 	    {
-		    const auto page = data[pluginLib::MidiDataType::Page];
-		    const auto index = data[pluginLib::MidiDataType::ParameterIndex];
-		    const auto part = data[pluginLib::MidiDataType::Part];
-		    const auto value = data[pluginLib::MidiDataType::ParameterValue];
-
-		    auto& params = findSynthParam(part, page, index);
-
-		    for (auto& param : params)
-			    param->setValueFromSynth(value, midiEventSourceToParameterOrigin(_source));
-
-		    LOG("Single parameter " << static_cast<int>(index) << ", page " << static_cast<int>(page) << " for part " << static_cast<int>(part) << " changed to value " << static_cast<int>(value));
+		    applySingleParameterChange(data, _source);
 	    }
 	    else if(name == midiPacketName(GlobalParameterChange))
 	    {

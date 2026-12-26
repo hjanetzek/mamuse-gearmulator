@@ -1,5 +1,656 @@
 Release Notes
 
+2.2.33:
+
+Plugin Manager:
+
+- [Fix] BUG-10648 macOS: when several plugins were copied into a folder that
+        needs administrator rights and only some of them arrived, nothing said
+        why. The reason is now shown, and the log has it for each plugin.
+
+- [Fix] BUG-10648 Refreshing the list during "Update all" or "Install selected"
+        ended the run, and plugins that were already downloaded but still
+        waiting for administrator rights were not installed. The list is now
+        updated once the installs are through.
+
+- [Fix] BUG-10648 After "Install selected", a plugin that needs administrator
+        rights could not be installed on its own until the list was refreshed:
+        it was downloaded, but never copied into place.
+
+- [Fix] BUG-10648 The plugins of an "Update all" run kept showing their last
+        download at 100% after they were through.
+
+- [Fix] A plugin that the product list names twice was shown twice.
+
+2.2.32:
+
+Framework:
+
+- [Fix] CLAP: a parameter reported its minimum to the host until the
+        emulator had started, and some hosts, Bitwig for example, sent that
+        value back. The SoniqVX master volume came up at 0 and the plugin was
+        silent. A parameter now starts on its default value.
+
+- [Imp] Skins: Lua scripts have a "controls" table to bind parameters, fill
+        combo boxes, select tabs and redraw on request.
+
+- [New] Skins can offer color schemes. A skin declares them via RCSS
+        media themes, the Skin settings page lists the ones the current
+        skin provides and switching one applies immediately. The choice
+        is remembered per plugin. Skins that declare none are unchanged.
+
+- [Fix] Scanning a patch bank whose patch names or categories contain
+        non-ASCII characters no longer trips a debug assertion (and
+        undefined behaviour in release builds); the character handling
+        now treats those bytes correctly.
+
+- [Fix] The settings dialog text was hard to read with color schemes
+        that use dark text. The dialog now always uses a readable light text
+        color on its dark backdrop.
+
+Vavra/Goldfinger:
+
+- [Imp] The Prev and Next preset buttons step through the patch manager only.
+        They used to fall back to bank select and program change on the device
+        when the patch manager had nothing selected yet, which can only bring
+        up init sounds on these two: both boot from an update file with an
+        empty patch flash, and the Q ignores program changes at its factory
+        default anyway.
+
+Goldfinger:
+
+- [New] Voice expansion: the Q plays 32 voices instead of 16, with the two
+        more voice DSPs of its expansion board. Switch it on in the settings,
+        DSP & Audio, with Enable Advanced Options ticked. The device reboots.
+
+- [Fix] BUG-10596 MIDI controllers sent to the plugin moved its knobs but did not
+        change the sound: the Q started with Controller Receive switched off in
+        its global settings. It is switched on now, and Controller Send is set
+        to SysEx, as on Vavra.
+
+- [Fix] BUG-10590 The Tempo of a clocked Delay effect showed values the delay
+        did not play: above 90 BPM it ran faster than shown, "118" played at
+        146 BPM. The values now show what the Q plays, 42 to 294 BPM in steps
+        of 2.
+
+- [Fix] The plugin hung while loading when the ROM folder held a 512 KB flash
+        image of the microQ. It took that for the ROM of a Q.
+
+BlueGiant:
+
+- [Imp] BUG-10588 The Patch Manager loads programs saved by the Nova Control
+        editor (.txt files in "Preset Table Format"). Settings it does not
+        save, or that belong to a performance or the MIDI setup, are those of
+        an init program.
+
+- [Fix] BUG-10641 The Level Note of the three envelopes shows a note, C-2 to
+        G8, as on the synth, instead of 0 to 127.
+
+- [Fix] BUG-10642 The LFO slew amount was labelled Hardness and shown as
+        LFO1SoftenAmount / LFO2SoftenAmount. It is called Slew and LFO1SlewAmount
+        / LFO2SlewAmount now.
+
+- [Fix] BUG-10643 The LFO Delay Fade, shown as LFO1FadeMode / LFO2FadeMode with
+        values 0 to 127, is called LFO1DelayFade / LFO2DelayFade and is In or
+        Out, as on the synth. Its switch is labelled Fade Out. The LFO Delay
+        Mode next to it is Fade or Gate instead of 0 to 127.
+
+- [Fix] A project saved in Program mode could be silent when it was opened
+        again, until Prog was pressed: notes went by the MIDI channels of the
+        last performance, which does not play in Program mode.
+
+- [Fix] Edits and program changes made while a project was still loading
+        were lost in the synth, although the editor showed them. Edits made
+        while the host did not process the plugin were missing in a project
+        saved then.
+
+- [Fix] A user bank or a file with performances and programs lost the
+        programs that stood behind a performance: they became part of it.
+
+- [Fix] A patch renamed to something with an umlaut or another special
+        character no longer loaded. Such a character is a question mark on
+        the synth now.
+
+- [Fix] The dumps the synth sends the editor also went to the host and to the
+        MIDI output selected in the settings.
+
+- [Fix] The plugin stopped reacting after about 30 hours of playing.
+
+- [Fix] A ROM of the first Supernova or Nova, which are not supported, or an
+        incomplete OS file is ignored now. The plugin took minutes to give up
+        on one, or hung.
+
+- [Fix] Possible crashes when a parameter was automated while a patch loaded,
+        and when the editor or the plugin was closed right after a click on
+        Prog, Perf, Demo or Solo.
+
+SoniqVX:
+
+- [Imp] The display draws its characters with the shapes of the small
+        readouts, smoothly antialiased and with an even stroke width and
+        character spacing at every GUI scale.
+
+- [Imp] The effects take much less CPU. The whole plugin needs 10 to 15%
+        less on Apple Silicon.
+
+- [Imp] The Patch Select keys show as pressed when MIDI CC 70 selects them.
+
+- [Fix] Loading a program that changes the effect no longer causes a CPU
+        spike: the effect is compiled in the background.
+
+- [Fix] Patch Manager: the color picker for a favourites list, category or
+        tag was larger than the plugin window and its Confirm and Cancel
+        buttons could not be reached.
+
+2.2.31:
+
+Framework:
+
+- [Imp] DSPBridge: The interface between the plugins and DSPBridgeServer changed
+        again in this version, and with it the bridge protocol version: update
+        DSPBridgeServer together with the plugins. A server of 2.2.30 or older
+        does not work with the plugins of this version, and this server does
+        not work with plugins of 2.2.30 or older.
+
+- [Fix] BUG-10609 A negative value typed into the host for a parameter that
+        goes below zero set the parameter to its maximum, for example "-12"
+        became "127". This concerns NodalRed2x, OL-3S and
+        Triplex-R-330/Triplex-D-330/Triplex-X-330.
+
+- [Imp] BUG-10622 Patch Manager: data sources and tags are sorted by the
+        numbers in their names, "Bank 2" comes before "Bank 10".
+
+- [Fix] BUG-10626 Patch Manager: with several instances of a plugin open,
+        favourites, tags, renamed patches, user banks and data sources
+        changed in one instance did not show in the others, and could be
+        lost: each instance saved only what it knew, over what the others
+        saved, and the instance that closed last decided what a new one
+        showed. An instance now takes over what the others change within a
+        second, and saves its own changes together with theirs.
+
+- [Fix] BUG-10624 A host could make the plugin window larger than the
+        largest GUI scale, up to 800% for most skins, and the plugin then
+        opened every new window at that size, far larger than the screen.
+        The window now ends at 400%, a size the host forces is no longer
+        remembered, and a scale above 400% saved by an older version opens
+        at 100%.
+
+- [Imp] BUG-10634 Patch Manager: a search field that holds a text has an X
+        on its right that clears it. A double click on the X, or a click
+        with Shift, Ctrl, Alt or Cmd held, clears all search fields.
+
+- [Fix] BUG-10634 Patch Manager: in some skins, a search text longer than its
+        field ran over the right end of the field after typing in another
+        search field or changing the GUI scale, until the next edit in it.
+
+- [Fix] BUG-10554 AU: the values of a newly loaded preset, and those the
+        plugin starts with, did not reach the controls of a control surface
+        in Logic: they showed a parameter's value only after it was moved.
+        The plugin now tells the host each value that changed.
+
+- [Fix] EMU-279 After the synth sent values that changed nothing, for
+        example a preset loaded twice, the plugin asked the host to read all
+        parameters again. It no longer does, Ableton Live marked a set as
+        modified on that.
+
+- [Imp] Skins: an element with a title attribute shows the title as a
+        tooltip when the mouse rests on it.
+
+- [Imp] BUG-10321 Skins: a mousemove listener of a document keeps receiving
+        the mouse position while a drag leaves the plugin window, as a
+        mouseup listener already received the release there. An element
+        that is dragged like a knob, with drag: drag and the drag event,
+        needs none of this.
+
+- [Fix] BUG-10640 MIDI Learn: a preset applied in the settings was not
+        what a new instance of the plugin started with, it kept the mappings
+        of the last control learned instead. A new instance now starts with
+        the mappings last applied, learned or edited.
+
+- [Fix] BUG-10640 MIDI Learn: editing the mappings with Current selected
+        in the settings saved them into the preset they were loaded from.
+        Current now changes only the mappings of the plugin, which are saved
+        in the project and used by new instances. A preset picked in the
+        list is still saved when edited, and if it matches the mappings of
+        the plugin, they change with it.
+
+- [Fix] BUG-10640 MIDI Learn: a preset picked in the settings without
+        Apply stayed active after closing them if the plugin had no
+        mappings before.
+
+- [Fix] MIDI Learn: some controller values set a value one too low, 72 set 71
+        for example, and the feedback sent for an inverted mapping had the
+        same error. Values are now rounded, so a switch or a parameter with
+        few values changes in the middle between two values: a switch is on
+        from 64 instead of at 127 only.
+
+- [Fix] BUG-10621 OsTIrus, Xenia: host automation of a parameter that a soft
+        knob, or a Play Parameter of Xenia, controls was disturbed by that
+        knob, which put older values back in between. Automation of the knob
+        itself could end on a value shortly before the last one.
+
+Osirus/OsTIrus:
+
+- [Fix] BUG-10612 BUG-10618 OsTIrus: the modulation source Arp Input did not
+        follow the arpeggiator in the modes Up to Chord. Since 2.2.28 the
+        plugin plays these modes itself to follow the host exactly, and
+        modulating Arp Note Length, Swing or Pattern did not reach them
+        either, in Osirus too. A patch that uses one of these now leaves its
+        arpeggio to the emulated Virus again, which follows MIDI clock.
+
+- [Fix] BUG-10631 OsTIrus: a patch saved by a later TI OS, of version 12,
+        played no arpeggio until Arp Mode was changed. Such a patch keeps the
+        mode in another place, which the plugin's arpeggiator did not read
+        since 2.2.28. A patch of version 12 that has the mode only in the old
+        place no longer arpeggiates either, as on the TI.
+
+- [Fix] BUG-10629 In Multi mode, parts on the same MIDI channel shared one
+        arpeggio: the arpeggiator of one part played on all of them. Since 2.2.28
+        the plugin plays one arpeggio per MIDI channel. Parts that
+        share their channel now leave their arpeggios to the emulated Virus
+        again, which plays one per part and follows MIDI clock.
+
+- [Fix] BUG-10619 Osirus: the global destinations of Soft Knob 1 and 2 only
+        offered the values 0 to 2 to a skin instead of the list of
+        destinations that the single destinations have.
+
+- [Imp] BUG-10620 Osirus: Soft Knob 1 and 2 are knobs now. Each controls the
+        destination that the patch selects, and goes on with the new one when
+        the patch or the destination changes. MIDI Learn and host automation
+        of a soft knob stay with the knob, also without the plugin window.
+        As on the Virus, the global destination is used if the patch has
+        none, or always in mode Global, and in mode MIDI the knob sends a
+        controller to the MIDI outputs of the plugin, on the channel of the
+        part, instead of changing the sound. The Virus A and B offer the
+        destinations that they have, the C has six more. The knobs, their
+        modes, global destinations and controllers are host parameters behind
+        all existing ones, so automation of existing projects is unaffected.
+
+- [Imp] BUG-10621 OsTIrus: the three soft knobs use the global destination if
+        the patch has none, or always in mode Global, as on the Virus TI. The
+        parameters for this existed but had no effect.
+
+- [Imp] BUG-10620 Galaxpel skin: the ARP | SETTINGS page has the two soft
+        knobs with their mode, name, single and global destination and, in
+        mode MIDI, their controller. The menu FUNCTION AS... that was there
+        changed the mode and showed it as a number.
+
+- [Imp] BUG-10621 TrancyTI skin: the COMMON page has the mode and the global
+        destination of the three soft knobs. In both skins, a destination
+        that is not in use at the moment is dimmed.
+
+- [Fix] BUG-10620 Galaxpel skin: long texts in the menus, for example the
+        destinations of the modulation matrix, were cut off or ran into the
+        arrow. A text that is too long for its menu is now drawn smaller.
+
+- [Fix] BUG-10604 BUG-10144 Osirus: Phaser Stages showed one stage less than
+        the Virus plays, and nothing for value 0, which is one stage. The
+        Virus plays values above 5 as six stages, which is now the end of the
+        range.
+
+- [Fix] BUG-10630 After a switch between Single and Multi mode, the Patch
+        Manager kept the patch selected that it had loaded in the other mode,
+        and clicking it did not load it. It now selects the patch that plays.
+
+- [Fix] BUG-10633 TrancyTI skin: more knobs of bipolar parameters light their
+        value ring from the centre: Filter Envelope > Pitch, > FM and
+        > X-Sync of Oscillator 2 in the HyperSaw and Wavetable modes, Unison
+        LFO Phase and the Filter Bank's Stereo Phase.
+
+- [Imp] BUG-10532 Galaxpel skin: the ARP | SETTINGS page has an INPUT RING
+        MOD knob for Input Ringmodulator, which no control offered so far.
+
+- [Fix] BUG-10532 Galaxpel skin: the reverb's Feedback knob is dimmed in
+        Delay/Reverb Mode Reverb, where it has no effect. Only Reverb +
+        Feedback 1 and 2 use it.
+
+JE8086:
+
+- [Imp] BUG-10563 The Part Detune knob is dimmed in Key Mode Single, where
+        it has no effect, and its tooltip says what it does: it detunes the
+        Upper part up and the Lower part down, in Key Mode Dual and Split.
+        It is one value for the performance, not one per part.
+
+- [Imp] BUG-10505 The demo songs of the ROM can be played from the context
+        menu: Demo Songs plays the song picked there and the songs after it,
+        Stop Demo ends the demo and the synth plays the performance it
+        played before.
+
+- [Imp] BUG-10042 Less CPU load when going back to an earlier setting of a
+        parameter that makes the synth load new code into its DSPs, such as
+        an oscillator type, the Key Mode or a patch: the code generated for
+        it the first time is used again. The first change to a setting costs
+        as much as before.
+
+Xenia:
+
+- [Fix] BUG-10589 A Multi from a bank of the Microwave XT did not load from
+        the Patch Manager, unless it was the first Multi of its bank, and that
+        one played nothing. A Multi that the Microwave XT saved with an older
+        OS is converted now as the Microwave XT does when it loads it from its
+        memory.
+
+- [Fix] BUG-10589 The arpeggiator of a Multi part offered Off, On and Hold
+        only. The fourth mode, Sound, which plays the arpeggiator of the part's
+        Single, showed as Hold.
+
+CandyVerb:
+
+- [Fix] A thump decaying through the reverb was heard when the plugin was
+        loaded, every time the transport started, on a change of algorithm,
+        and when the frequency of the parametric EQ was swept down with its
+        gains up. It came from a DC offset of the emulated converter, which
+        is now trimmed out.
+
+DigiSpace:
+
+- [Fix] A thump decaying through the echo was heard when the plugin was
+        loaded and every time the transport started. It came from a DC
+        offset of the emulated converter, which is now trimmed out.
+
+Jade:
+
+- [Fix] Jade did not run on a DSPBridge server, the device failed to boot.
+        Beside its firmware, Jade needs its wave ROMs and the fitted expansion
+        cards, which the plugin now sends to the server, too.
+
+- [Fix] BUG-10634 The texts of the Patch Manager's search fields and of the
+        patch count beside them are centred vertically. The count sat low.
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [Fix] AU validation failed with "Parameter values are different since last
+        set". Changing the algorithm loads a program, which changes the other
+        parameters, and the plugins did not tell the host so.
+
+- [Fix] BUG-10609 Triplex-D-330, Triplex-X-330: a Mid Q value typed into the
+        host as the plugin shows it, "Q 5.2" for example, set the lowest Q.
+
+SoniqVX:
+
+- [New] Initial release
+
+Plugin Manager:
+
+- [Imp] BUG-10577 "Upgrade all" is now "Update all", and the buttons and
+        tooltips of a plugin say "Update" too, like "Updates available" above
+        them.
+
+- [Fix] BUG-10635 The page of a plugin did not show the "FX version" and
+        "Instrument" ticks of its row in the list, it always opened with only
+        the instrument ticked, and ticking them there did not change the row.
+
+- [Imp] BUG-10605 An installed standalone app can be started from the Plugin
+        Manager: with the play button in its Standalone column in the list,
+        or with Launch on the page of the plugin.
+
+- [Imp] BUG-10476 The page of a plugin can show a paragraph on the hardware it
+        emulates and its history, under the line that says what it is.
+
+- [Imp] The page of a plugin has a README button. It shows the README of the
+        plugin where there is one, with what it needs, the ROMs first of all,
+        and how to use it.
+
+- [Imp] The list of plugins shows up about three times as fast: the build
+        lists are now fetched from the server several at a time instead of
+        one after the other.
+
+- [Imp] The picture of a plugin is square, larger, has rounded corners and no
+        frame. A plugin without a ROM is marked with a red dot on its corner
+        instead of a red frame. A product without a picture, such as
+        DSPBridge, leaves the space empty.
+
+- [Fix] macOS: when the system did not let the Plugin Manager look into the
+        Documents folder, every plugin was marked as having no ROM. It is now
+        marked with an amber dot, and its tooltip says where to allow access.
+
+- [Imp] The page of a plugin has a button that opens its data folder in
+        Documents, where its ROMs, settings and skins are kept.
+
+- [Imp] While the list is loading, the buttons that cannot do anything yet,
+        Preferences, Offline and Select all, are shown disabled.
+
+- [Imp] Scrolling to the end of the list or of a page leaves some space under
+        the last line instead of stopping at the edge of the window.
+
+- [Imp] The donator login asks for the product folder in fewer words.
+
+2.2.30:
+
+Framework:
+
+- [Imp] The standalone applications of CandyVerb, DigiSpace, Jade, JE-8086,
+        OL-3S and Triplex-R-330/Triplex-D-330/Triplex-X-330 have their own
+        icon instead of the system's default one.
+
+88emuPlayer:
+
+- [New] Devices: Added support for the JV-2080 (GM mode only).
+
+Jade:
+
+- [New] Stack Mode: up to 8 emulated units run side by side and share the
+        notes between them, as the hardware does with its Stack setting, for
+        up to 192 voices.
+
+- [Fix] Fixed regression with TVF and paired structures.
+
+- [Fix] macOS: an offline bounce slowed down to a fraction of its speed for
+        several seconds at a time, a few seconds into the bounce.
+
+- [Fix] Parameter automation and MIDI CC mapped with MIDI Learn did not reach
+        the sound while the value kept changing: the display followed, but the
+        sound only changed once the automation stopped. Every parameter change
+        keeps the firmware busy for a while, and a dense stream of them left it
+        no time to apply them to the voices. Changes are now paced to what the
+        firmware can take, several automated parameters take turns, and the
+        sound follows a sweep as closely as the hardware itself allows. The
+        same applied to dragging a value on the display: the sound now follows
+        a fast drag, which goes to the firmware in larger steps instead.
+
+- [Fix] High CPU usage while automating parameters: the display was sent to
+        the editor and redrawn 30 times per second even when nothing on it
+        changed.
+
+- [Fix] Changing the Expansion Board or the PCM Data Card left the editor's
+        Tone page showing the names of the previous card's waves until a
+        parameter was changed.
+
+- [Imp] Patch import updated to JDTools 0.20, which fixes the following when
+        JD-800 patches are converted for the JD-990:
+
+- [Fix] A JD-800 patch with portamento on but solo off played with portamento:
+        the JD-990 applies portamento without solo mode, the JD-800 does not.
+
+- [Fix] A JD-800 SysEx patch with a negative filter LFO depth and an LFO offset
+        other than 0 moved the filter the wrong way: the JD-800 flips the
+        offset when the depth is negative, the JD-990 does not.
+
+- [Imp] A JD-800 patch with a low distortion drive sounds closer to the
+        original, as the lowest drive values have less effect on the JD-990.
+
+JE8086:
+
+- [Fix] macOS: an offline bounce slowed down to a fraction of its speed for
+        several seconds at a time, a few seconds into the bounce.
+
+Osirus/OsTIrus:
+
+- [Fix] BUG-10603 The Patch Manager jumped to the bank of a patch when it was
+        picked from the Favourites, a Category, a user bank or the ROM
+        Arrangements, instead of staying in the list that was browsed. A patch
+        dragged into a user bank jumped to the bank it came from.
+
+CandyVerb:
+
+- [Imp] Lower CPU usage: the emulation of the reverb chip runs about three
+        times faster, and the plugin as a whole needs about 30% less CPU. The
+        sound is unchanged.
+
+DigiSpace:
+
+- [Imp] Lower CPU usage: the emulation of the reverb chip runs about three
+        times faster. The sound is unchanged.
+
+2.2.29:
+
+Framework:
+
+- [Imp] Effect plugins accept a mono input too, played as dual mono into their
+        stereo input, so that Logic offers them on mono tracks (Mono -> Stereo).
+
+- [Imp] Effect plugins that can reset start every playback from silence: the
+        reverb and delay tails of what played before fade out quickly when
+        playback starts. Stop, a seek and a loop leave the tails ringing. On
+        by default, per instance, in the DSP & Audio settings.
+
+- [Fix] At some zoom levels a row of controls moved down and got cut off.
+
+- [Fix] When the host started playback exactly on a beat, the first MIDI clock
+        came one beat late, so what a device syncs to the clock started a
+        beat behind the host.
+
+- [Fix] The MIDI clock ran on when the host jumped while playing, at a seek
+        or a loop wrap, so arpeggiators, delays and LFOs synced to it stayed
+        on the old position. It now starts again from where the host is.
+
+- [Fix] Notes were cut off in hosts that play a pattern delay or swing by
+        moving the song position slower or faster than the tempo, such as
+        OpenMPT: the plugin took that for a jump in the song.
+
+JE8086:
+
+- [Fix] A pitch bend could stay off after the host had started playback or
+        jumped: when the bend moved quickly, its last value, often the
+        return to centre, was dropped, and the note played flat or sharp.
+        The same applied to the mod wheel and other controllers.
+
+Jade:
+
+- [New] First public release
+
+- [Fix] Opening the editor while a track played held its notes back for up to
+        two seconds.
+
+- [Imp] In rhythm mode the editor covers its patch pages, whose edits only
+        reached the patch, unheard until patch mode. A rhythm set is edited
+        on the front panel.
+
+- [Fix] A saved patch that uses waves of a data card or an expansion board
+        lost the card it needs when its user bank was loaded again, so it
+        played with whatever card was fitted, and the next save of the bank
+        dropped it from the file.
+
+- [Imp] Dragging an envelope point moves it from where it was grabbed, it no
+        longer jumps to the mouse pointer first.
+
+- [Imp] Palette: a row copied from LFO 1 can be pasted onto LFO 2 and the
+        other way round, the same for CTRL 1 and CTRL 2.
+
+- [Imp] Tones edited together (shift-click on a tone tab) no longer put a link
+        icon on every control of the tone pages, the palette and COMMON. The
+        tone tabs already show which tones follow the edit.
+
+- [Imp] Jade FX has its own skin: the effects and the patch browser, without
+        the front panel, the tone editor and the master tune. Its menu no
+        longer offers the expansion boards, data cards and demo songs. The
+        skin chosen in Jade FX no longer changes the skin of Jade.
+
+- [Fix] Jade FX played the dry signal 10 dB too loud with Dry/A : B at 50 or
+        below. It now passes at unity there with the effects off and the
+        patch EQ flat.
+
+- [Imp] Jade FX: an Input knob next to Dry/A : B sets the level of the audio
+        input into the effects, -24 to +24 dB. It is saved with the plugin
+        instance, not with the patch.
+
+CandyVerb:
+
+- [New] First public release
+
+- [Imp] All 99 factory memories are available as programs. Memories 30 to 99
+        are not in the firmware ROM; the unit shipped with them in its
+        memory, and they come from Roland's factory settings chart.
+
+- [Fix] Nonlinear times from 10 s and delay times from 1 s were rounded
+        where the unit truncates them, so a value could read one step higher
+        than on the unit (89 s instead of 88 s).
+
+DigiSpace:
+
+- [New] First public release
+
+- [Fix] A project could sound different after reopening it than when it was
+        saved, although the knobs showed the same settings. SECHO-3 kept the
+        reverb of the mode before it, so REVERB at 0 there changed its sound,
+        a SECHO mode kept part of the echo of a RECHO mode played before it,
+        and moving REVERB together with REPEAT RATE or INTENSITY could leave
+        the reverb as it was. A setting now always sounds the same, however
+        it was reached.
+
+- [Fix] Seconds after a mode change the sound could fall back to the first
+        memory of the mode, briefly passing through the modes played before,
+        while the knobs still showed their settings. Two mode changes in
+        quick succession could also end in the first of the two.
+
+- [Imp] REVERB follows its knob at once instead of in steps.
+
+OL-3S:
+
+- [New] First public release
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [New] First public release
+
+- [Fix] Buttons showed the unit's shortened display names, such as STERO and
+        NORML, instead of the whole words.
+
+- [Imp] Delay and pre delay times and the chorus and LFO rates can follow the
+        host's tempo, as on CandyVerb: the note next to the knob picks a
+        division, and turning the knob lets the time run free again. The
+        choice is saved with the project. On the Triplex-D-330, the taps
+        with a note of the unit's own keep following its Tempo Source.
+
+Triplex-D-330:
+
+- [Fix] A delay time kept showing its old value after a Delay as Note set
+        it, or a Tempo Source made it follow the tempo, and a patch saved
+        then stored the old time. The editor now shows what the unit changes
+        on its own: these times, and on MIDI the tempo of the clock.
+
+- [Fix] Delay as Note was dimmed with No Tempo, where picking a note still
+        sets the delay time, and Tempo was dimmed except on MANUAL. Only what
+        has no effect is disabled now, and it takes no input: a delay time
+        while its note follows a Tempo Source, and Tempo on MIDI.
+
+- [Imp] A note shows "—" when it is not in force because its delay time was
+        turned by hand, and the tempo it follows is shown under it. "—" is
+        not offered: picking a note puts it back in force.
+
+Plugin Manager:
+
+- [Fix] On a computer with a lot of plugins, the Plugin Manager could freeze
+        for many minutes when it started and every time its window was clicked
+        again. It looked through every plugin folder once per plugin and
+        format, and now does that once per refresh, in the background.
+
+- [Fix] macOS: updating an LV2 or an AU could stop with "holds files that are
+        not part of the plugin", naming the debug symbols an earlier LV2 build
+        brought or the .rsrc file of an earlier AU build. Those are no longer
+        taken for files of yours; the update replaces them.
+
+- [Fix] macOS: "Update Plugin Manager" seemed to do nothing when the Plugin
+        Manager was opened in the folder it was unpacked to, where macOS runs
+        it from a read-only copy. It now says to move it with the Finder, into
+        Applications for example, and update from there. Any failure of the
+        update is shown in a message, not only in the status line.
+
+JE8086:
+
+- [Fix] BUG-10584 macOS, Linux: a host could crash when it quit with JE-8086
+        still loaded, shortly after the plugin started playing.
+
 2.2.28:
 
 Framework:
@@ -11,13 +662,155 @@ Framework:
 - [Imp] BUG-10320 Skins can show level meters: audio.getOutputLevel returns the
         peak and RMS level of every output channel to Lua.
 
+- [Imp] BUG-10341 Skins can read the current pitch bend and channel pressure of
+        every MIDI channel in Lua: midi.getPitchBend and getChannelPressure.
+
+- [Imp] BUG-10438 Skins can list, show and switch the ROMs in Lua and are told
+        when another ROM gets selected: rom.getNames, getSelected, select and
+        onChange.
+
+- [Imp] The patch manager shows the patches that come with a release without
+        being told where they are: a folder named "patches" in the plugin's
+        folder in Documents/The Usual Suspects is added as a data source.
+
+- [Imp] BUG-10195 Clicking a slider's track moves the slider there again, a drag
+        continues from there. Dragging the slider's knob, or holding Shift, Ctrl
+        or Alt while clicking, still changes the value from where it is.
+
 - [Fix] BUG-10514 Linux: a plugin could crash while it was loaded when its ROM
         was installed, for example the VST3 versions of Nodal Red 2x, Vavra and
         Xenia.
 
+- [Fix] BUG-10518 The standalone versions crashed right after they were started,
+        on Windows without showing a window.
+
+- [Fix] BUG-10530 Changing the skin could crash the plugin, more often with the
+        RmlUi debugger turned on.
+
 - [Fix] EMU-277 "Reboot Device" in the MIDI settings now finds a ROM that was
         copied into the ROM folder after the plugin was loaded, the plugin no
         longer has to be loaded again. The selected ROM stays selected.
+
+- [Fix] #278 Closing the editor while the Patch Manager was still searching left
+        that search registered for good. Every later bank load or patch change
+        had to scan it, so the CPU load grew a bit with every such close.
+
+- [Fix] BUG-10382 The value tooltip also appeared for buttons, often away from
+        the button and over other controls. It is shown for knobs and sliders
+        only again.
+
+- [Fix] The value tooltip of a knob stayed empty for values written with angle
+        brackets, for example a panorama of "L< 50.0 %" or "<0>" in OsTIrus.
+
+- [Fix] BUG-10219 The patch name could not be renamed with a double click while
+        the name of a parameter was shown over it, for example in the OsTIrus
+        skin right after a parameter was changed.
+
+- [Fix] BUG-10441 With the software renderer, an element with a CSS filter was
+        not drawn at all, for example a big rotary of a skin that brightens it.
+
+- [Fix] BUG-10441 A skin that uses CSS filters no longer floods the log with
+        "Could not compile filter" on renderers without filter support.
+
+- [Fix] Without a configured refresh rate limit, the OpenGL renderer draws the
+        user interface at 30 Hz again, 60 Hz on NVIDIA and AMD graphics and on
+        macOS, instead of as often as the display refreshes.
+
+- [Fix] BUG-10180 Lock Regions are saved with the project and locked again when
+        it is loaded. A project saved by an earlier version loads with nothing
+        locked, as before.
+
+- [Fix] The MIDI ports chosen in the settings open again by themselves when
+        their device is plugged in again or comes back after a USB hiccup. A
+        port whose device is not connected stays selected, also in the project,
+        and opens once the device is there.
+
+- [Fix] Windows: a MIDI output whose device was not connected sent everything
+        to the Microsoft GS Wavetable Synth instead.
+
+- [Fix] A MIDI input that was selected once stayed open until the plugin was
+        unloaded, also after another one was selected. On Windows, selecting
+        it again after its device was plugged in again received nothing.
+
+- [Fix] BUG-10561 macOS: the plugins no longer export the symbols of JUCE and of
+        their other code, only their entry points. A host or another plugin
+        that is built with JUCE too could otherwise share parts of JUCE with
+        the plugin and fail while it scans or loads it.
+
+- [Fix] BUG-10559 The plugin window no longer shows a white (Windows) or red
+        (Bitwig on macOS) flash before the UI appears, it stays black until
+        the first frame.
+
+- [Fix] BUG-10269 The plugin window is resized with the corner at its lower
+        right only. Dragging another edge or corner of the window resized it in
+        a different way in every plugin format and host, often wrongly.
+
+- [Imp] BUG-10527 Linux: the standalone versions can play through JACK besides
+        ALSA, and with pipewire-jack straight into PipeWire.
+
+- [Fix] macOS: a standalone version could stay silent until it was restarted
+        after another app changed the sample rate of the audio device, for
+        example when Logic Pro was opened.
+
+- [Fix] VST2: protect audio buffers when a host suspends or resumes the plugin
+        concurrently with audio processing, avoiding a crash seen in VSTHost.
+
+- [Imp] DSPBridge: The interface between the plugins and DSPBridgeServer changed
+        again in this version, and with it the bridge protocol version: update
+        DSPBridgeServer together with the plugins. A server of 2.2.27 or older
+        does not work with the plugins of this version, and this server does
+        not work with plugins of 2.2.27 or older.
+
+- [Fix] The latency reported to the host could be a sample short: the
+        emulator's own latency was cut down to whole samples before the rest
+        was added. It is now rounded once.
+
+- [Fix] MCP server: stopping it, or closing the plugin, could hang while a
+        client kept its connection open.
+
+- [Fix] Turning the mouse wheel over a dropdown or a radio button group also
+        scrolled the view around it.
+
+- [Fix] Dropdowns raced through their entries when scrolled with a trackpad
+        or a smooth-scrolling mouse. They now move one entry per wheel notch.
+
+- [Fix] A dropdown bound to a parameter without a list of values showed an
+        empty menu, and opening the editor set that parameter to its lowest
+        value. Where the range does not start at zero, the entries showed the
+        text of a neighbouring value.
+
+- [Fix] Patch Manager: a ROM bank that was loaded instead of taken from the
+        cache never went into it, so it was loaded again at every start.
+
+- [Fix] Patch Manager: the name of a ROM bank with a slash in it was cut at
+        the slash.
+
+- [Fix] macOS: while a window was resized, the user interface was squashed
+        for a moment. The frame at the new size now reaches the screen
+        together with the resize.
+
+- [Fix] macOS: the LV2 version contained the plugin's debug symbols, which
+        made its download about three times as large as the other formats.
+
+- [Fix] A skin that changes its own size could show one frame cut off, or
+        with an empty band, before the window followed.
+
+- [Fix] The link and lock icons of a parameter could be drawn away from
+        their control when the element around the control is not
+        positioned.
+
+- [Imp] A skin that is no longer part of the plugin, and is not in the
+        skins folder either, is replaced by the default skin without a
+        warning each time the editor opens.
+
+- [Imp] Settings: the option to enable advanced options is hidden when a
+        plugin has none.
+
+- [Imp] Skins: a dropdown with drag-step="N" steps through its entries while
+        it is dragged, one entry per N dp, and a click still opens its menu.
+        With group-size="N" a long list opens as submenus of N entries.
+
+- [Imp] Escape cancels a drag and drop.
 
 Osirus/OsTIrus:
 
@@ -28,28 +821,110 @@ Osirus/OsTIrus:
         on a DSPBridge server. Arp>Matrix on the Virus TI still follows MIDI
         clock.
 
+- [Imp] BUG-10341 Skins can read the front panel LEDs in Lua: leds.get returns
+        the brightness of the LFO LEDs and, on the Virus TI, of the logo.
+
+- [Fix] #285 In single mode, MIDI Learn mappings with automatic part selection
+        and the MIDI Learn indicators only worked on MIDI channel 1. They now
+        follow the MIDI channel set in the Virus' global settings.
+
+- [Fix] #290 A controller dump requested via sysex sent the poly pressure
+        parameters (page B) of every part on the first MIDI channel, so a
+        receiver applied them to part 1. They now go out on the channel of the
+        part, as the control changes (page A) do.
+
+- [Fix] #264 When the host loads a project or a preset of its own, for example
+        an NKS preset in Komplete Kontrol, the Patch Manager now selects the
+        patch that the plugin plays. It kept the patch that was selected before,
+        or selected a wrong one.
+
+- [Fix] BUG-10183 A part that was switched off in multi mode played again when
+        the project was loaded or the play mode was changed. Its Note Steal
+        setting and its MIDI Volume, Hold Pedal, Keyb To Midi and Program
+        Change switches went back the same way.
+
+- [Fix] BUG-10180 With regions locked, loading a project or a host preset kept
+        values from before the load in the parts that had locked regions.
+
+- [Fix] Singles and multis exported from the Patch Manager, to a file or by
+        dragging them out, had wrong checksums, so a hardware Virus ignored
+        them.
+
+- [Fix] EMU-294 The plugin sent what its editor reads from the emulator to the
+        MIDI output selected in the MIDI settings as well, for example all RAM
+        banks and the global settings whenever the plugin or a project was
+        loaded. A Virus connected there stored them over its own. These answers
+        now stay inside the plugin. What the emulator plays, arpeggiator notes
+        for example, still goes to the MIDI output, and a request that arrives
+        at the MIDI input is still answered there.
+
+- [Fix] BUG-10550 MIDI channels were shown as 0-15 instead of 1-16: on the Multi
+        page of Osirus, and in both Osirus and OsTIrus for the global MIDI
+        channel parameter that the host shows for automation.
+
+- [Fix] A patch name with "<" in it, for example ">>INPUT<<", was cut off in the
+        patch name display and on the part buttons. Renaming a patch with "&" in
+        its name started with "&amp;" in the text field.
+
+- [Fix] BUG-10568 Some multis came back in single mode when a project was
+        reopened or a track was duplicated: the plugin left the multi out of
+        what it saved. A multi, a play mode change or a parameter edit made
+        while the host did not process the plugin, for example while it was
+        bypassed, was not saved either.
+
 Osirus:
+
+- [Imp] BUG-10183 Galaxpel skin: every part on the Multi page has Mute and Solo
+        buttons. Mute switches the part off, as the Enable button did that it
+        replaces. Solo plays only the soloed parts, parts muted by hand stay
+        muted when the solo ends. A solo is saved with the project.
 
 - [Fix] #49 The Arp Clock selection showed the values of the LFO clock: it
         offered "Off", which the arpeggiator does not have, and labelled every
         setting with a different note value than the one it plays, 1/16 as
         1/8 for example. It now shows 1/128 to 1/2 as on the hardware.
 
+- [Fix] BUG-10184 The Patch Manager showed the ROM Arrangements with
+        "[Bank 4294901761]", a MIDI bank number that no bank select reaches.
+        They have no MIDI bank number now, one can be assigned to load them by
+        program change.
+
 OsTIrus:
 
 - [Fix] A changed Arp Mode was lost when the patch was loaded again, for example
         with the project: the patch played the arpeggiator mode it had before.
 
-- [Imp] BUG-10510 The arpeggiator plays its notes ahead, as the Virus TI's own
-        arpeggiator does, so that they keep time with a patch that keeps a DSP
-        busy: the TI hands notes to its second DSP then. Notes played by the
-        host, such as an arpeggio of a piano roll, come late on that DSP, as on
-        the hardware.
+- [Fix] BUG-10510 Notes keep time again with a patch that keeps a DSP busy:
+        since 2.2.27 the TI handed notes to its second DSP then, as the
+        hardware does, and that DSP played them about 17 ms late. Each DSP
+        plays its notes itself now, as up to 2.2.25, so such a patch has the
+        voices of one DSP.
+
+- [Imp] #216 TrancyTI skin: knobs of bipolar parameters, such as Key Follow,
+        the LFO amounts or Panorama, light their value ring from the centre to
+        either side instead of from the left end.
+
+- [Imp] BUG-10519 EQ, Arpeggiator, Delay and Reverb Enable, the global
+        switches, are host parameters now, for automation and for skins. They
+        showed "Disabled" while they were on, and a project did not save them.
+        As in the firmware, switching Delay or Reverb off takes effect with the
+        next patch, switching on at once.
+
+Vavra/Xenia:
+
+- [Fix] EMU-294 The sounds the editor reads from the emulator went to the MIDI
+        output selected in the MIDI settings as well, and Vavra sent its sound
+        there after a program change. They now stay inside the plugin, a
+        request that arrives at the MIDI input is still answered there.
 
 Vavra:
 
 - [Fix] With voice expansion turned on, playback could crash the plugin when the
         computer was busy.
+
+- [Fix] BUG-10184 An Arrangement loaded while Vavra was in single mode often lost
+        its Multi or parts of it, its name and MIDI channels for example, and
+        part 1 showed the sound that was loaded before in single mode.
 
 JE8086:
 
@@ -62,10 +937,52 @@ JE8086:
         set a single channel to play the Upper and Lower parts on their own MIDI
         channels.
 
+- [Fix] BUG-10512 Switching the ROM from the JP-8080 back to the JP-8000 set the
+        Remote Ctrl CH of the JP-8000 to OFF, so Split and the arpeggiator no
+        longer played via MIDI until the plugin was loaded again. A ROM switch
+        no longer hands the system settings of one model to the other, each
+        model keeps its own and gets them back when it is selected again, also
+        in a saved project.
+
+- [Fix] BUG-10512 The plugin set the Remote KBD CH of the JP-8080 to 5, so Split
+        and the arpeggiator played only from MIDI channel 5. It stays at ALL,
+        the factory setting, now, and a channel chosen in the editor is no
+        longer reset when a project is loaded. Projects saved with channel 5
+        get ALL.
+
+- [Fix] BUG-10528 A JP-8080 performance loaded from a file, such as a bulk dump
+        of the hardware, left Unison, Unison Detune, Patch Gain, Voice Modulator
+        Send and External Trigger of its patches as they were, and set three
+        Control depths of the amp (LFO 1, LFO 2, Attack) to wrong values
+        instead.
+
+- [Fix] BUG-10528 INC and DEC did nothing after the plugin was loaded, until a
+        patch was picked in the browser. With nothing picked there, they now
+        press INC and DEC of the synth (VALUE UP and DOWN of the JP-8000), and
+        the editor shows what the synth plays afterwards.
+
+- [Fix] BUG-10208 Clicking quickly through performances or patches sent every one
+        of them to the synth at MIDI speed, so it followed seconds later and its
+        display and PERFORM/PATCH SELECT did not react meanwhile. A performance
+        or patch that a newer click replaces is no longer sent.
+
+- [Fix] EMU-294 The system settings and the performance the editor reads from
+        the emulator went to the MIDI output selected in the MIDI settings as
+        well, whenever the plugin or a project was loaded or a patch was sent.
+        A JP-8000 or JP-8080 connected there took them over. They now stay
+        inside the plugin, a request that arrives at the MIDI input is still
+        answered there.
+
 NodalRed2x:
 
 - [Fix] BUG-10509 With enough voices playing, the voices of the second DSP cut in
         and out on the left channel.
+
+- [Fix] EMU-294 The four slots the editor reads from the emulator went to the
+        MIDI output selected in the MIDI settings as well, whenever the plugin
+        or a project was loaded or a patch was sent. They now stay inside the
+        plugin, a request that arrives at the MIDI input is still answered
+        there.
 
 Plugin Manager:
 
@@ -110,6 +1027,270 @@ Plugin Manager:
         into our roms folder. It is now left alone: it does not show as
         installed, an install into the same folder stops and says so, and an
         uninstall does not remove it.
+
+- [Imp] BUG-10526 macOS: plugins are installed into the system-wide folders in
+        /Library/Audio/Plug-Ins by default, where the plugins of other makers
+        are, rather than into the user's own in ~/Library. Plugins installed
+        there before are still found and are upgraded where they are.
+
+- [Fix] BUG-10507 Linux: the rpm package could not be installed on distributions
+        whose libcurl does not version its symbols, such as Fedora: it required
+        libcurl.so.4(CURL_OPENSSL_4).
+
+- [Fix] BUG-10507 A download that could not be written, to a full disk for
+        example, was reported as a damaged archive. It now says that it could
+        not be written, and why.
+
+- [Fix] After the Plugin Manager updated itself, the formats ticked since it was
+        last refreshed were lost: formats unticked at the top came back ticked,
+        and "Install selected" installed builds nobody had asked for. What is
+        ticked is now saved as soon as it changes.
+
+- [Fix] Updating a plugin removed what you had kept inside it, sound sets in
+        the Osirus.vst3 folder for example: every file was moved into the roms
+        folder in Documents, out of its own folders, and the patch manager no
+        longer found them. On Windows and Linux they now stay where they are.
+        On macOS, where nothing may be added to a plugin, the update stops and
+        names them, so that you can move them elsewhere first. Only a .bin or
+        .mid ROM lying at the top of the plugin or next to its binary is still
+        moved to the roms folder, never one in a folder of its own.
+
+- [Imp] BUG-10562 A plugin that has an effect version shows two chips beside
+        its name, Instrument and FX version, and either of them can be
+        unticked: the effect version can now be installed on its own.
+
+- [Imp] BUG-10562 Every chip that can be ticked has a box with a tick in it, so
+        that what is ticked is no longer told apart from what is installed by
+        shades of grey alone. The tick that marked the newest installed
+        version is gone from the format chips, the version under the chip
+        turning green says it.
+
+- [Fix] BUG-10562 Every format chip of every plugin looked ticked when the Plugin
+        Manager started, although none was.
+
+- [Imp] BUG-10562 The window is wider, so that the six formats on macOS leave
+        enough room for the name of a plugin and its two chips, and the format
+        chips for their tick boxes.
+
+- [Fix] A product name, description, version or error message with "<" in it
+        was shown cut off or not at all.
+
+- [New] BUG-10543 Offline install: the new Offline page prepares a folder with
+        the newest builds of the products and formats you tick, for this
+        computer or another system, with their pictures, the files they bring
+        and the Plugin Manager for that system. On a computer without a
+        network, start the Plugin Manager in that folder and it installs from
+        there. Any folder of our archives can be chosen to install from as well.
+        An effect version is always written with its plugin, and a kept effect
+        version brings its plugin as well.
+
+- [New] BUG-10543 Preferences: downloads can be kept in a folder, which then
+        works as an offline install too.
+
+- [New] BUG-10543 tuspm: "export" prepares an offline install, "--folder"
+        installs from one, and "downloads" sets the folder downloads are kept
+        in.
+
+- [New] BUG-10495 The picture of an installed plugin has a ring that says
+        whether it has a ROM: green when the plugin found one it can use the
+        last time it started, red when it found none or there is no file where
+        it looks. The tooltip says where to put one.
+
+Jade:
+
+- [Fix] Preserve waveform selections when opening or rebuilding the editor,
+        including after restoring a DAW project. Initializing the waveform
+        menus could reset all four tones to the first waveform and change
+        the sound.
+
+- [Fix] Match patch and tone reset defaults to the initial patch, including
+        +100 pitch key follow, envelope times, velocity curves, modulation
+        routing and effects settings.
+
+- [Fix] After reordering the effects, an effect's on/off switch could turn
+        another effect on or off. Each effect also keeps its on/off state
+        when it is dragged to another position.
+
+- [Imp] Dragging on a waveform menu steps through the waveforms like a knob.
+        A click still opens the menu.
+
+88emuPlayer:
+
+- [New] Devices: Added support for the SC-880.
+
+- [New] Devices: Added support for the PRO-E Arranger.
+
+- [New] PRO-E: style cards. Choose a card image in Settings > General, PRO-E
+        style card. Both PRO-E cards and the E-20's TN-SC1 series are
+        accepted. The card's styles are on BANK 5 and show as C1 to C8. The
+        dump of a multi-card, several cards in one image, is accepted too;
+        pick its card below the path.
+
+- [Fix] Settings: a page taller than the window, such as General, can be
+        scrolled. Its last controls were cut off.
+
+- [New] 88emuClapHeadless: 88emu as a headless CLAP instrument for emulators
+        such as DOSBox Staging, one plugin per device, in its own archive
+        (88emuPlayer-CLAPHeadless). The ROMs are found in the folders that the
+        EMU88_ROM_PATH environment variable lists.
+
+- [Imp] Finding the ROMs takes about half the time: a file of the size of a
+        ROM is read and hashed only when its first four bytes can begin one.
+
+- [Imp] SC-8820, SC-8850, NU-10B and MIIG5: more accurate CPU timing, with
+        the page mode and refresh of their DRAM and, on the MIIG5, the
+        instruction cache of its CPU.
+
+- [Fix] SC-55 family: the CPU read back what it last wrote to port 1 instead
+        of the levels of its input pins.
+
+- [Fix] SC-8850: the text on the display was laid out with the visible line
+        width instead of the line pitch the firmware sets.
+
+- [Imp] More accurate sound generation on all models with the XP chip, the
+        SC-88 series, SC-8820, SC-8850, NU-10B and MIIG5: envelope steps,
+        volume smoothing, effect sends, voice mutes and samples that loop
+        past their end.
+
+- [Imp] More accurate effects on the SC-88Pro, SC-8820, SC-8850 and the
+        models based on them: delay memory precision, the effect multiplier
+        and the effect input.
+
+- [Imp] Faster and more accurate LA32 emulation and MT32.
+
+- [Fix] MT-32/CM-32L: timbres with a ring-only partial structure (10-13) played
+        their first partial on top of the ring product, up to 5 dB too loud and
+        with the wrong timbre; a synth first partial was also ring modulated
+        with the previous voice.
+
+- [Fix] MT-32/CM-32L: fixes on the reverb emulation. Tap Delay summed one of its
+        taps wrongly and sounded quite different from the hardware, and every
+        mode rounded slightly differently (thanks to NukeYKT).
+
+DigiSpace:
+
+- [Fix] The knobs only had one position per displayed value, but each value
+        of the unit covers about ten knob positions, and the sound follows
+        all of them. INTENSITY 99 was always the lowest of its positions, so
+        the echo tail faded out much sooner than on the unit with the knob
+        turned to the end. ECHO LEVEL, REPEAT RATE, INTENSITY and REVERB now
+        reach every setting of the unit, and tempo sync and the factory
+        memories use them, too. The knobs still show 0 to 99, and projects
+        saved with earlier versions keep their settings.
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [New] BUG-10434 A new editor. It folds down to the front panel of the unit:
+        a click on the open PARAMETERS or BROWSER tab hides the editing area,
+        and each instance remembers that in the host project. Of the unit's
+        keys only SAVE and BYPASS are left. Each algorithm has one EDIT page,
+        its controls in the order the signal runs through them, each showing
+        its value. Most of them are drawn as graphs that can be dragged: the
+        EQ, the envelopes, the LFOs, the delay taps, the 3D positions, the
+        damping, the gate, the reverb room, the ducking, the pitch shifter
+        voices, the chorus bands and voices and the rotary. A controller's
+        Min and Max are one range control.
+
+- [Imp] The display: PROGRAM counts the factory presets from 001 and steps
+        through them on a drag or the wheel, an asterisk marks an edited
+        program. A drag or the wheel over the second line edits the
+        program's main parameter, a double click renames the program.
+
+- [Imp] Reworked front plate art: darker, with rack-ear slots and a grain
+        texture.
+
+- [Imp] Improved accuracy of the DSP chip emulation.
+
+- [Fix] The parameters show their values with the texts and units of the
+        unit's display, and reach the ranges the unit takes. For example, on
+        the X-330 Pol-1 to Pol-8 showed INV for both settings, on the R-330
+        the Chorus Pre Delay stopped at 4.0 ms while it showed 40 ms, and on
+        the D-330 the Precision Delay did not reach its longest delay times.
+        Control targets reach BYPASS and show the names of their parameters.
+
+- [Fix] D-330: the Reverse Delays had no Feedback Level for their delay
+        taps, R-330: the Delay Chorus had no Pre Delay and Density for its
+        echoes, although the units use them.
+
+- [Fix] Changing an envelope time or level of a Non-linear algorithm was
+        not heard until the program was loaded again.
+
+- [Fix] R-330: a program from SysEx or host automation that uses an
+        algorithm without a factory preset showed no algorithm name.
+
+- [Fix] The display did not follow program changes while the host sent no
+        audio.
+
+- [Fix] BYPASS was not saved with the project: a project saved bypassed
+        loaded with the effect on.
+
+- [Fix] An edit made right before the project was saved, or while the host
+        did not process the plugin, could be missing when it was loaded.
+
+- [Fix] Two parameters changed at the same time, by two knobs or by host
+        automation, could lose the change of one of them.
+
+- [Fix] D-330: a Pre Delay changed on a Mono Non-linear algorithm was lost
+        when the project was loaded again.
+
+OL-3S:
+
+- [Imp] Improved the appearance and the usability of the default skin.
+
+- [Imp] Improved accuracy of the DSP chip emulation.
+
+- [Fix] Fixed possible clicks when sweeping through patches.
+
+Goldfinger:
+
+- [Fix] When the computer was busy, playback could crash the plugin, about one in
+        twenty runs of the factory demo.
+
+- [Imp] The DSPs render ahead in the background now, like Vavra's do, instead of
+        making the DAW's audio thread wait for all three of them on every block.
+        At 128 samples the plugin takes about 0.02 ms of each block instead of
+        0.6 to 0.9 ms, so the DSP meter of the DAW drops accordingly.
+
+- [Fix] The external audio input ignored the latency setting, audio fed through
+        it came out early by the latency the plugin reports to the DAW.
+
+- [Fix] BUG-10299 Changing step sequencer values while it played made it speed
+        up and slow down: the MIDI clock from the DAW waited behind every
+        pattern the plugin sent.
+
+BlueGiant:
+
+- [Fix] BUG-10496 A performance loaded while the synth was in program mode, the
+        first one after the plugin started for example, could leave it in
+        program mode: the performance did not play, and the arpeggiator it
+        switches on went off again a moment later. The same happened to a
+        performance loaded while a project was still being restored.
+
+- [Fix] BUG-10547 With a drum map playing, a "More" panel of the Arp, Voice or
+        Part section could not be closed again, and the plugin had to be
+        removed: the "Drum Mode" cover of the Program page lay over the panel
+        and took its clicks. The "Program Mode" cover of the Performance page
+        did the same, and the covers also lay over the Settings dialog.
+
+- [Fix] BUG-10560 macOS: BlueGiant took more than twice the time it needs from
+        the host's audio thread, with spikes that could cause dropouts. Unlike
+        the other emulators, it did not run its emulation as part of the
+        host's audio work, so Apple Silicon often left it on the efficiency
+        cores.
+
+- [Fix] BUG-10541 At most window sizes, the "Solo 2*3" button below the mixer
+        was pushed onto a second line and cut off at the bottom of the window.
+        The three Solo buttons stay on one line now.
+
+- [Fix] BUG-10540 Saving a preset in the host reloaded the whole sound into the
+        synth, which took seconds and could fail: Logic loads an AU preset
+        right after saving it. A state the synth holds already is not loaded
+        again now.
+
+- [Fix] BUG-10579 After a drum map was loaded in Program mode, switching to
+        Performance and back to Program left the editor in Performance mode:
+        it showed Perf, no program could be loaded and the drum map kept
+        playing.
 
 2.2.27:
 
@@ -162,6 +1343,116 @@ Plugin Manager:
 - [Imp] EMU-251 The button that updates the Plugin Manager itself says that it is
         the Plugin Manager, and says when what is on offer is a newer build of the
         same version.
+
+OL-3S:
+
+- [Imp] Apply supported effect parameter edits through the original firmware's
+        individual-parameter handler on SE-70 firmware 1.01 and 1.03, avoiding
+        the full-patch reload and its mute. Keep the firmware display, saved
+        patches and DAW state in sync, including edits saved before the next
+        audio callback. Preset changes and unsupported fields retain the native
+        SysEx path.
+
+- [Imp] Reduce CPU overhead during live parameter edits and bound consecutive
+        automation edit runs.
+
+- [Imp] Disable floating parameter tooltips.
+
+- [Imp] Run the analog input and output paths at the host sample rate. The
+        dry signal keeps its high frequencies while the DSP retains each
+        algorithm's original 32 or 48 kHz clock. Converter latency is now
+        64 samples at 44.1/48 kHz and 96 at 96 kHz, and stays the same when
+        switching algorithms. User-selected extra latency still applies.
+
+- [Fix] Keep the emulated front panel responsive when the host stops sending
+        audio callbacks. While the editor is open, short idle updates service
+        the device. Updates are disabled during offline rendering, wait longer
+        between large audio blocks, and limit queued edits per slice. Audio
+        processing takes priority once the current slice finishes.
+
+- [Fix] High CPU usage at small audio buffer sizes: the plugin was scanning
+        the firmware ROM on every audio callback instead of validating it
+        once when it was loaded.
+
+CandyVerb:
+
+- [New] Sync delay, pre-delay, gate time and chorus rate to the host tempo.
+        Right-click the knob or click its note icon to choose a straight,
+        dotted or triplet division. The selection appears below the knob
+        and is saved with the preset; moving the knob returns to free timing.
+        Values use the nearest hardware setting.
+
+- [Imp] Lower CPU usage.
+
+- [Fix] The dry signal lost its treble even with BALANCE fully on the dry side:
+        -1.4 dB at 10 kHz, -6.5 dB at 14 kHz and nothing above 16 kHz, because
+        all audio was processed at 32 kHz. The plugin now runs at the sample
+        rate of the host, so the dry signal is not resampled at all and stays
+        flat up to 20 kHz. The effect signal keeps more of its treble, too.
+
+- [Imp] The latency went down from about 10 ms to 32 samples, 0.7 ms at
+        44.1 kHz. The Resampler setting no longer applies to this plugin
+        and is not shown anymore.
+
+DigiSpace:
+
+- [New] Sync SECHO repeat rate to the host tempo. Right-click the knob or
+        click its note icon to choose a straight, dotted or triplet division.
+        The selection appears below the knob and is saved with the preset;
+        moving the knob returns to free timing. Values use the nearest
+        hardware setting, and WARMTH still adds tape wow.
+
+- [New] Expose all 25 factory memories in the host program list, with knob
+        positions matched to the ROM coefficients and delay taps as closely
+        as their discrete ranges allow. INPUT and DRY/WET stay unchanged.
+
+- [Imp] Lower CPU usage.
+
+- [Fix] The dry signal lost its treble even with BALANCE fully on the dry side:
+        -1.4 dB at 10 kHz, -6.5 dB at 14 kHz and nothing above 16 kHz, because
+        all audio was processed at 32 kHz. The plugin now runs at the sample
+        rate of the host, so the dry signal is not resampled at all and stays
+        flat up to 20 kHz. The effect signal keeps more of its treble, too.
+
+- [Imp] The latency went down from about 10 ms to 32 samples, 0.7 ms at
+        44.1 kHz. The Resampler setting no longer applies to this plugin
+        and is not shown anymore.
+
+Jade:
+
+- [New] Introduced the new patch editor.
+
+- [New] Jade FX, an effect plugin that runs any audio through the effects of
+        the JD-990. The stereo input plays as two voices panned hard left and
+        right, so it goes through the effects of the current patch exactly as
+        a tone set to MIX would; select patches to change the effects. The
+        dry signal passes at unity gain, with a latency of 2 samples. Jade FX
+        does not respond to MIDI from the host.
+
+- [Fix] Waveform names are now shown for waves from a PCM card or an SR-JV80
+        expansion too, not only for the internal ones. The names are read
+        from the wave ROMs, which also corrects a few misspelled internal
+        names.
+
+- [Fix] Edits made on the emulated front panel did not reach the editor and
+        the host while other MIDI kept arriving, for example the host's MIDI
+        clock, notes being played, or SysEx for another device on the same
+        port. Only MIDI that changes the patch holds them back now.
+
+- [Fix] An edit on the emulated front panel right before a patch load or an
+        edit in the editor could put the values from before that load or edit
+        back into the editor and the host, while the synth played the new ones.
+
+Goldfinger:
+
+- [Fix] BUG-10387 Clocked LFOs ignored the tempo and ran far too fast, at the
+        same rate whatever tempo the Q or the host played at. LFO 1 of some
+        voices did not move at all, clocked or not. Following MIDI clock, the
+        LFOs no longer fall behind the host by 1-3%.
+
+- [Fix] BUG-10383 Step sequencer: Step Length and Note Length showed the value
+        below the one that plays, for example 1/16. for 1/8. Values above 1/4.
+        now read 1/2 to 4 Bars, as on the Q.
 
 2.2.26:
 
@@ -703,6 +1994,28 @@ JE8086:
         CM-32P. Writing to the disk, the metronome, the tape sync and the
         analog output stage are not emulated yet.
 
+Jade:
+
+- [Fix] BUG-10307 A dense stream of controller data, a continuous CC11 lane for
+        example, delayed every note played alongside it, by seconds in the worst
+        case, and the delay kept growing for as long as the stream ran. The MIDI
+        input runs at the same 31.25 kbaud as the hardware and dropped nothing,
+        so a host sending faster than the wire simply queued. Continuous
+        controllers now reach the instrument at most 250 times a second per
+        channel and controller, the latest value winning, which is what a
+        hardware controller sends anyway.
+
+- [Fix] Notes kept sounding when the host stopped or jumped to another position
+        while they were held, also with the sustain pedal down. The JD-990
+        ignores the All Sound Off message that was sent for it, the hold pedal
+        is now lifted and All Notes Off sent instead.
+
+- [Fix] BUG-10450 The patch counts next to each browser entry and the "Search..."
+        hints in the browser's search fields were invisible. Both are styled
+        italic, and the skin's font has upright faces only, so they were laid out
+        with no font at all - which also filled the log with "No font face
+        defined" warnings.
+
 Plugin Manager:
 
 - [New] A program that installs and updates the plugins for you, so that keeping
@@ -795,6 +2108,198 @@ Plugin Manager:
         that is hidden. How many are is written next to the number of plugins, so a
         short list never looks like a list with something missing from it.
 
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [Fix] BUG-10389 Switching to a preset that uses a different effect algorithm could
+        leave the parameter page empty, because the tab that was open does not exist
+        for the new algorithm. The first tab that is available is selected now.
+
+- [Fix] BUG-10389 The preset browser grouped the factory presets by the wrong
+        algorithm names. The names themselves were corrected in 2.2.19, but the old
+        ones stayed in the cached preset database, which is now rescanned.
+
+- [Fix] BUG-10405 BUG-10422 Turning some knobs quickly, Reverb Time or Room Size for
+        example, made the unit show "SysEx Over Flow", freeze for a moment and
+        lose the edits. The plugin now waits for the unit to finish each change
+        before it sends the next one, and only the latest value of a knob that is
+        still moving is sent.
+
+- [Fix] BUG-10407 Switching a CTRL source away from OFF in the editor did nothing
+        the first time, only a second change reached the unit.
+
+- [Imp] BUG-10396 A SAVE button next to PARAMETERS and BROWSER stores the current
+        program in the patch manager: into a new or an existing user bank, or over
+        the user program that is loaded.
+
+- [Fix] BUG-10421 Turning a delay time knob of the Triplex-D-330 fully down, or Delay
+        Time B of the Triplex-R-330 fully up, left the unit at the last value it had
+        accepted: the knobs reached beyond what the unit takes. They now end at
+        0.7 ms and 370 ms, the unit's own limits.
+
+- [Fix] Loading a project did not restore the programs stored in the unit's own
+        user memory. The plugin kept the ones it had, and saving the project
+        again stored those instead.
+
+Triplex-R-330/Triplex-D-330:
+
+- [Imp] BUG-10397 BUG-10398 A new ALGORITHM tab shows the signal flow of the
+        current algorithm, each block labelled with the knobs that control it.
+
+Triplex-R-330:
+
+- [Fix] BUG-10429 The 3D Effects knobs did nothing, while a Width knob on the
+        3D Early Ref page changed 3D Effects. The unit has no Width parameter;
+        the 3D Effects knobs now control 3D Effects.
+
+Triplex-D-330:
+
+- [Fix] BUG-10404 The note values of the tempo-synced delay taps were shown one
+        step off, 1/16 as "Tri 1/8" and so on, and the longest two both as 1/4.
+
+- [Imp] BUG-10407 The editor no longer shows the CTRL Min and Max settings. The
+        unit accepts them only from its own panel, changes made in the editor
+        never took effect.
+
+CandyVerb:
+
+- [New] Initial release
+
+DigiSpace:
+
+- [New] Initial release
+
+OL-3S:
+
+- [Fix] Loading a project could leave the factory patch in place instead of the
+        saved one. The saved patch reached the unit while it was still starting
+        up, and it ignored it.
+
+- [Imp] The plugin starts on the play screen, ready to process audio, instead of
+        showing the unit's start-up screens for three seconds first.
+
+BlueGiant:
+
+- [Fix] BUG-10331 Switching FM 1*3, FM 2*3 or FM Noise in the editor while the
+        arpeggiator played made it repeat a single note, then fall silent
+        until the keys were played again. The editor reloaded the whole
+        program for these buttons. It now switches them the way the synth's
+        own FM keys do, and the arpeggio keeps playing.
+
+- [Fix] BUG-10374 The Prev and Next buttons did nothing until a patch had been
+        picked in the patch manager, for example after the plugin was opened or
+        a project reloaded. They now go on from the program, performance or
+        drum map the display shows, through its factory bank.
+
+- [Fix] EMU-112 Nova II: while the factory demo played, a third part button was
+        offered as a demo track, but the Nova II has two demos.
+
+- [Fix] EMU-214 A drum map loaded onto a part of a performance reached that part
+        only if the performance had its parts on MIDI channels 1-8 in order,
+        which 2 of the 256 factory performances do. Otherwise it landed on
+        another part or on none, and on part 1 it never worked. A normal program
+        loaded onto a part that played a drum map left the drum map playing.
+
+- [Fix] BUG-10448 A drum map played in program mode was not restored with a saved
+        project: reopened, the synth played only the drum sound shown on the
+        display, transposed across the keyboard. The drum map is selected again
+        now. Drum maps on the parts of a performance were restored already.
+
+- [Fix] BUG-10431 Opening the plugin took half a minute and more on a Mac, long
+        enough for Logic to give up while scanning it, so BlueGiant did not
+        show up in its instrument menu. The emulation now starts in about a
+        second, on Windows too, and stays quick while a host opens several
+        plugins at once.
+
+- [Fix] EMU-169 Every display and LED update went out of the MIDI output port
+        selected in the settings, and to the host, as sysex that is not even
+        valid MIDI. They now only reach the editor. The same kind of sysex sent
+        from the host or a MIDI input no longer presses keys on the front
+        panel either.
+
+- [Fix] Supernova II keyboard: the Prog/Perf, Demo and part buttons sent the
+        key codes of the rack's front panel, which the keyboard firmware reads
+        as entirely different keys - performance mode could not be entered at
+        all. The 5-octave keyboard is now recognized as its own variant and has
+        its own key mapping.
+
+- [Fix] BUG-10427 Performance banks - what a "send all performances" dump is, and
+        with it most downloadable performance sets and complete backups - were
+        not found by the patch manager at all, while the programs in the same
+        file loaded. Every performance in such a file is imported now, for the
+        Supernova II, the Supernova and the Nova II alike.
+
+- [Fix] BUG-10427 A performance loaded from a file now brings the programs of its
+        parts. They come from the file where it has them - a complete backup
+        holds every program, and a performance dump carries the programs of its
+        parts along - and from the synth's own memory otherwise, the way the
+        hardware does when it recalls a performance. The parts used to keep
+        whatever they played before, so the performance did not sound like
+        itself and was not multitimbral.
+
+- [Fix] BUG-10427 Names entered on the synth itself lost their spaces in the patch
+        manager, in the editor and, once loaded, on the display - "Blaster
+        Master!" became "BlasterMaster!" and a search with the space did not
+        find it. The name editor of the Supernova and the Nova writes a space
+        of its own, which is read as a space now.
+
+- [Fix] BUG-10403 BUG-10408 Loading performances one after another could fail
+        part way: the performance name changed, but parts kept the programs of
+        the previous performance - from the third part on, or all of them - and
+        the editor went back to showing the previous parts. When the device
+        was answering one of the editor's requests and the answer took long,
+        the next performance was sent before the answer was complete, and the
+        device takes nothing in while it is sending.
+
+- [Fix] BUG-10406 BUG-10399 With a ROM in place, the plugin could hang while it
+        was being created and never come up - most often in Logic Pro, where the
+        plugin then stayed greyed out or did not start at all. Starting the
+        emulated DSPs could wait for one of them for ever.
+
+- [Fix] BUG-10392 The Performance page could be edited in program mode, where
+        its part settings do not apply - Part Level of the first part changed
+        the program's volume instead. As on the hardware, the page is disabled
+        in program mode now. Pass FX belongs to the program and is also found
+        under Effects - More on the Program page.
+
+- [Fix] BUG-10417 Factory performances from the ROM banks lost the settings
+        they keep for each of their parts, such as the distortion output and
+        the chorus, and played those parts with defaults instead. 36 of the
+        256 factory performances were affected, most of them the ones that
+        play arpeggiated drum and bass patterns. Part 8 also played in a
+        performance that mutes it.
+
+- [Fix] BUG-10417 Programs from the ROM's program banks A-D came out with
+        some of their values changed, the delay's tempo sync among them,
+        both on their own and in the parts of a performance.
+
+- [Fix] BUG-10363 A filter slope selected while a special filter type (Res LP,
+        Res BP, Res HP, Notch or a dual filter) was active switches the filter
+        to a plain LPF, as the hardware does - the slope does not apply to the
+        special types. The panel kept showing the special type, and a saved
+        project restored it. The panel now shows the LPF. The dual types no
+        longer stay either (undoing the 2.2.10 change for BUG-10248), so all
+        special types behave as on the hardware.
+
+- [New] BUG-10375 Solo buttons for the three oscillators, the two ring
+        modulators and the noise, as on the hardware: only the soloed source
+        is heard, and its settings stay as they are. In program mode for now.
+
+- [Fix] A project or preset loaded while audio was running could be saved
+        again with the sounds from before the load. This happened when the
+        editor asked the synth for its sounds before the load had reached it.
+
+- [Fix] BUG-10433 The audio inputs crackled, most audibly as the vocoder's
+        modulator: samples of the inputs were lost or repeated on their way
+        to the part of the synth that plays them, depending on the host's
+        buffer sizes.
+
+- [Fix] BUG-10371 Notes came late, or not at all, while the mod wheel, the
+        pitch bend wheel or another controller was moved. A host can send
+        these far more densely than the Supernova II can take them in, and
+        everything played meanwhile queued up behind them. Controllers now
+        reach it at most 250 times a second each, as from a hardware
+        controller, always ending on the latest value.
+
 2.2.25:
 
 88emuPlayer:
@@ -856,6 +2361,42 @@ Osirus:
         on the SC-55, SC-55mkII, SC-155, SC-155mkII and SC-88VL.
 
 - [New] Devices: Added experimental support for NU-10B and MIIG5 (GM mode only).
+
+BlueGiant:
+
+- [Fix] BUG-10333 Loading a factory performance left every part on the
+        program it played before, and the editor kept showing those until
+        performance mode was left and re-entered. The factory performances
+        now carry the programs they name for each part, so loading one
+        loads the whole multi, the way selecting it on the device does, and
+        the editor reads the parts back from the device afterwards.
+
+- [Fix] If the device took longer than three minutes to start, for example
+        because the computer was very busy, the plugin could hang the host
+        for good. It now reports that the firmware did not finish booting.
+
+- [Imp] If more than one ROM is found, the ROM name at the top becomes a
+        dropdown to switch between them, for example from a Supernova II to
+        a Nova II. The device restarts with the selected ROM, the patch
+        manager shows the factory presets of that ROM, and the selection is
+        saved with the project.
+
+- [Fix] BUG-10364 In a performance, the Arp button showed the setting of the
+        program loaded into the part, but each part plays its own Arp On/Off,
+        as on the hardware. Many factory performances run the arpeggiator on
+        parts whose program has it off, or the other way round, so the button
+        could be dark while an arpeggio played, or lit while none did, and a
+        project saved after switching it on could reload with it off. The
+        button now shows and switches the part's setting.
+
+- [Fix] BUG-10364 The Latch button went dark whenever the editor read the parts
+        back from the device, for example after loading a performance, even
+        though the arpeggio stayed latched.
+
+- [Fix] A performance loaded right after switching to performance mode could
+        leave parts 3 to 8 on the programs they played before, or not load at
+        all. The device takes nothing in while it is still sending the editor
+        what it asked for, so a performance loaded then now waits for that.
 
 2.2.22:
 
@@ -1071,6 +2612,111 @@ Vavra:
         Flanger, Phaser and Five FX, the Size of Reverb and the Delay time of
         the 5.1 Delay.
 
+Goldfinger:
+
+- [Fix] BUG-10348 BUG-10349 The modulation matrix offered the microQ's lists
+        of sources and destinations. The Q has Routing as a destination after
+        N/E Balance, so every destination from Filter 1 cutoff on was one place
+        off: a modulation meant for Env 3 Decay moved Env 3 Attack, and one
+        meant for the Filter 1 cutoff moved the filter routing. The standard
+        sources Button 1 and 2, Last and Prev Button and the eight step
+        sequencer sources were missing, and the FM sources had no external
+        input. Existing sounds are unaffected, they now show what they do.
+
+- [Fix] BUG-10340 BUG-10357 A saved sound played differently after loading
+        it again. An oscillator could show LFO 2 as its PWM source but play
+        LFO 3, and many other values had changed as well. Sounds were saved
+        with the format version of the microQ, so the Q converted them as if
+        they came from one of its own old formats. Sounds saved with an
+        earlier version load as they were made. When a sound in an older Q
+        format is loaded, such as the 1998 factory bank, the editor now shows
+        the values the Q converted it to.
+
+- [Fix] BUG-10357 Saving a sound limited some FX2 values to 29: the Speed of
+        Chorus, Flanger, Phaser and Five FX, the Size of Reverb and the Delay
+        time of the 5.1 Delay.
+
+- [Fix] BUG-10344 With Multi mode off, touching a control on the Multi page or
+        automating a multi parameter switched the Q to Multi mode without the
+        plugin noticing, so every part played while only one was shown. The
+        Multi page is now dimmed while Multi mode is off. Automated changes
+        are kept and take effect once Multi mode is switched on.
+
+- [Fix] BUG-10344 A project saved with Multi mode off played all parts for
+        about two seconds when it was loaded, and did not keep the sound of
+        multi part 1. The multi and its sounds now wait until Multi mode is
+        switched on.
+
+- [Fix] After switching Multi mode on and off again, the sound in Single mode
+        could play far too quietly, or not at all, until Multi mode was
+        switched again. The plugin sends the sound to the Q on the switch, and
+        if the Q was still answering the plugin's requests, parts of it got
+        lost: the emulation handed MIDI data to the Q much faster than a MIDI
+        cable can, which the firmware does not cope with while it is sending
+        data itself. MIDI data now reaches the Q at the speed of a MIDI cable.
+        So that changes do not pile up, a control that is moved or automated
+        updates the Q up to 25 times per second, a step sequencer control up
+        to five times.
+
+- [Fix] After every switch to Multi mode, the Q spent almost three seconds
+        sending all of its drum maps, and parts served by a drum map could
+        show the name of another one. The plugin asked for all drum maps
+        instead of the current one.
+
+- [Fix] BUG-10345 Recalling a preset in Single mode could go silent after about
+        two seconds, because the Q switched itself to Multi mode, where the
+        first part plays a drum map. It now stays in Single mode. After
+        loading a preset or project saved in the other play mode, the editor
+        now also shows that mode instead of the previous one.
+
+- [Fix] BUG-10353 Some MIDI controllers did not match the Q's controller
+        numbers: controllers 3 and 6 changed the cutoff and resonance of both
+        filters in the editor although the Q ignores them, Sostenuto
+        (controller 66) switched Glide on and off, and Glide Rate (5) and Glide
+        Active (65) did not move their controls. Channel Volume (controller 7)
+        still leaves the Volume knob where it is: as on the Q, it scales the
+        output without changing the sound.
+
+- [New] BUG-10350 The Filter page has a Link button: the Q's Filter Select
+        button set to both filters. While it is on, moving a knob of one
+        filter moves the same knob of the other filter by the same amount.
+        Link is saved with the sound, sounds that select both filters open
+        with Link on. Filter types and sources are still set for each filter
+        separately.
+
+- [Fix] BUG-10346 Clocked LFOs and delays drifted against the host tempo. The
+        emulated Q ran its internal clock 6.7% fast, so it measured incoming
+        MIDI clock 6% slow and played its own tempo too fast.
+
+- [Imp] BUG-10346 The Tempo of the clocked Delay effects shows Internal and
+        BPM values. Only Internal follows the tempo of the sound or the host,
+        any BPM value keeps the delay at that tempo.
+
+- [New] BUG-10347 Xphorm: while the Mod Wheel or Pressure moves, the sound
+        blends toward a second sound. The source is set on the LFO / Mod page.
+        With Xphorm Map on, every knob that the Q blends shows a green pointer
+        at the value it blends to, and dragging the pointer sets it. Reset
+        makes the second sound a copy of the sound. The second sound is saved
+        with the preset and with the project. The plugin keeps it in a program
+        of the Q, C100 for part 1, C099 for part 2 and so on.
+
+- [Fix] BUG-10362 Loading the plugin could take several minutes on a computer
+        with few cores to spare, and the host did not respond in the
+        meantime. The emulated DSPs kept cores busy while they waited for
+        their programs, which the Q loads into them word by word. About one
+        load in ten also took several seconds longer than needed, because
+        the Q dropped a request of the plugin while it answered another one.
+
+- [Fix] The audio input of the plugin was silent. It now reaches the Q: the
+        Noise source set to Ext L or Ext R plays it, as do the Mix In and a
+        vocoder that analyses the external signal.
+
+- [Fix] BUG-10372 The plugin hung while loading when the ROM folder held the
+        operating system of the Q+ (3.54). That operating system needs the
+        boot ROM of a Q+ and does not start with the boot ROM of a Q. The
+        plugin now uses a Q operating system found next to it, and without
+        one it says which files it needs.
+
 2.2.20:
 
 Framework:
@@ -1154,6 +2800,39 @@ Vavra:
 Xenia:
 
 - [Fix] The dialog shown in demo mode was titled Vavra.
+
+Goldfinger:
+
+- [Fix] Processing on a DSP Bridge server did not work, connecting failed
+        with "Error code 4". The ROM was never sent to the server, which has
+        no ROM files of its own.
+
+- [Fix] The plugin could hang while the emulation was booting, leaving its
+        interface empty. On a machine with few cores, or a busy one, the
+        firmware's own watchdog rebooted the emulated microcontroller while
+        the DSP programs were still loading, and the load never finished. On
+        any machine, a race at the end of the boot could leave the audio chain
+        waiting forever.
+
+BlueGiant:
+
+- [Fix] BUG-10329 BUG-10234 The FX Src setting of a performance part was the
+        wrong way round: "Program" played the part's own effects and "Part"
+        played those of the program loaded into it. Loading a program into
+        a part set to "Program" therefore kept the old effects, and the
+        Effects section could show the settings of the block that was not
+        playing. A project saved with FX Src changed in an earlier version
+        now plays the effects its setting names, which may differ from what
+        was heard before.
+
+- [Fix] BUG-10328 In a performance, the Mono button in the Voice section
+        showed the setting of the program loaded into the part while the
+        part played its own polyphony setting. Loading a mono preset lit Mono
+        but it kept playing poly, and once Mono had been pressed, a poly
+        preset loaded afterwards showed Mono off but kept playing mono. The
+        button now shows and changes the part's polyphony, as on the
+        hardware. A part set to Prog on the Performance page follows the mono
+        or poly setting of each program loaded into it.
 
 
 2.2.19:
@@ -1299,6 +2978,92 @@ Framework:
 
 - [Imp] Added icon for the app.
 
+Triplex-X-330:
+
+- [Fix] The BYPASS button did nothing - the effect stayed in the signal path
+        and its lamp never lit. The unit answers this button by flipping two
+        complementary relay lines, and it reads the port back to decide which
+        way to flip; the emulation always answered that read with "all ones",
+        so it flipped the same way every time and each write threw away the
+        state before it. The port now reads back what was written to it.
+
+Triplex-R-330:
+
+- [Imp] The editor now has controls for the two sound parameters that could
+        only be reached on the unit's edit pages: Width of the 3D Early
+        Reflection algorithms, on the 3D Early Ref tab, and Effect Output
+        Level, on the Ctrl Assign tab.
+
+Triplex-D-330:
+
+- [Imp] EMU-107 Delay times can follow the host tempo. The unit has this built in:
+        set Tempo Source (TpSrc) to MIDI and choose the delay taps as note
+        values (1/16 to 1/4, dotted and triplet). The plugin now sends the
+        host's MIDI clock to the unit.
+
+- [Imp] Settings that the current Tempo Source makes irrelevant are dimmed:
+        the millisecond delay times while a tempo is in use, the note values
+        while none is, and the manual Tempo unless Tempo Source is MANU.
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [Fix] The units' control processor ran about 13% too fast. Its firmware
+        timers were therefore off by the same amount, which made the
+        Triplex-D-330 read MIDI clock too slowly and set its delays about 13%
+        too long.
+
+- [Fix] EMU-105 In hosts that compensate for plugin latency, the output of all three
+        units ran ahead of the rest of the mix by one host audio block - between
+        10 and 50 ms depending on the buffer size. The plugins announced a block of
+        extra latency to the host but never held their output back by it. They now
+        do, and the latency of the unit's own signal path is reported as well.
+
+- [Imp] The extra latency setting now defaults to zero blocks. The units run
+        directly in the host's audio callback, so the extra block only delayed
+        the output without making playback any more stable. A value chosen
+        in the settings before is kept.
+
+- [Fix] A patch that used a setting the editor cannot show - the SDE-330
+        writes its tempo-synced delay taps in a form that carries a flag
+        alongside the note value - was rewritten when the patch was saved,
+        silently changing the sound. Such a setting is now carried through
+        untouched instead of being forced into the nearest value the editor
+        can display.
+
+Jade:
+
+- [Imp] SR-JV expansion patches now have category tags in the patch browser,
+        using the card's categories or the XV-3080 tables for older boards.
+        Categories are matched by patch name across the different card banks.
+
+- [Imp] Added category tags for all 256 factory patches in the Internal,
+        Preset A, Preset B and Demo banks, using the same categories as SR-JV
+        expansions. Thanks to PythonBlue for the factory patch category table.
+
+Goldfinger:
+
+- [Fix] BUG-10184 Switching the play mode did not update the plugin's own copy
+        of it until the device had answered. A Multi or Arrangement transfer
+        that started in between asked for the single mode buffers, and the
+        late answer was folded onto multi instrument 0.
+- [Imp] The sound banks A, B and C are now populated with 300 init sound
+        records when booting from the OS update files. Previously the flash
+        patch area was completely empty, which made every bank slot an
+        unstorable phantom; now the banks behave like on real hardware.
+        This is also the groundwork for making drum maps work.
+- [New] A bar along the bottom of the user interface shows which ROM files
+        the emulation booted from, the plugin version and a donation link,
+        the same as the other plugins already had.
+
+
+BlueGiant:
+
+- [Fix] Starting or stopping the host transport could make the synth change
+        program by itself. The marker the host sends on a transport change was
+        passed to the synth as if it were a MIDI byte.
+
+- [Imp] The More pages fade in and out now instead of appearing and vanishing
+        in a jump cut.
 
 2.2.18:
 
@@ -1306,6 +3071,28 @@ Framework:
 
 - [New] First internal release.
 
+OL-3S:
+
+- [Imp] Use MAME HQ resampling by default.
+
+- [Fix] Follow each algorithm's 32 kHz or 48 kHz sample rate, detected from
+        the CSP program's serial audio output writes.
+
+Jade:
+
+- [Fix] The patch browser search caret remains visible at reduced GUI scales,
+        including 75% with the JadeBeely skin on macOS.
+
+- [Fix] Clicking an LCD parameter for the first time on a screen no longer
+        causes an audio stutter while discovering the clickable fields.
+
+BlueGiant:
+
+- [Fix] BUG-10266 The FX Config Morph knob showed a signed value from -64 to
+        +63, so its centre position read as "0" although the effects are
+        already half morphed there, and the setting that leaves them alone
+        read as -64. It shows 0 to 127 now, matching the hardware: 0 is the
+        normal D+R+C configuration and 127 is the one picked with FX Config.
 
 2.2.17:
 
@@ -1346,6 +3133,10 @@ Framework:
         between. Such a pair is not a sysex message, but it was read as one,
         after which the importer considered the file parsed and never tried
         the format the file actually is.
+
+- [Fix] Several calculation errors in the emulation core shared by all
+        synths could make an emulated synth behave subtly wrong, and could
+        make it sound different on an Intel computer than on an ARM one.
 
 Osirus:
 
@@ -1421,6 +3212,61 @@ Xenia:
         Dropping a Multi or Arrangement onto a Part Button prompts for
         confirmation since it replaces more than one part.
 
+OL-3S:
+
+- [New] First internal release.
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [Fix] Loading a patch could produce a mangled name on the display and a
+        garbled effect. The firmware's factory patch table was read from a
+        fixed address that only holds for some firmware revisions, so on any
+        other revision every patch in the browser was random memory. The
+        table is now located by its own layout and works on all revisions.
+
+- [Fix] Starting, stopping or relocating the host transport made the unit
+        load a different program. Pressing play was enough to trigger it,
+        with no program change anywhere in the project. A stray byte was
+        sent to the firmware on every transport change, which completed it
+        as the program change the plugin uses to load the current patch.
+
+Triplex-X-330:
+
+- [Fix] Every loaded patch came back with its name shifted one character to
+        the right and the rest of the display filled with garbage. Patches
+        were written one byte past the start of the program the firmware
+        then read back.
+
+Jade:
+
+- [Fix] The dark rows along the bottom of the display bled onto its top edge,
+        most visibly at larger window sizes. The display texture is sampled
+        with a repeating wrap mode, so filtering at the very edge wrapped
+        around to the opposite side. It now carries a one pixel border for the
+        filter to land on.
+
+- [Imp] The display texture is a quarter of its previous width and height,
+        cutting its video memory use to a sixteenth without changing how the
+        dot grid is drawn.
+
+BlueGiant:
+
+- [Fix] BUG-10246 Loud clicking on every note in Mono mode and in Poly
+        mode 2. It stood out most on darker sounds and was largely hidden
+        by a bright, open filter. Note that some clicking on legato notes
+        is intended and remains: Env Trigger set to Multi, LFO Trigger set
+        to Keysync and LFO Delay Trigger set to Multi each restart the
+        envelopes or the LFO on every new note, and a number of factory
+        programs are shipped with those settings.
+
+- [Fix] BUG-10241 The display jumped to the Octave and Semitone page on
+        its own and the master volume dropped and then climbed back up, at
+        irregular intervals of anywhere from a couple of minutes to half
+        an hour.
+
+- [Fix] BUG-10241 The plugin could freeze and stop reacting to anything,
+        notes and the front panel alike, until it was reloaded.
+
 2.2.16:
 
 Framework:
@@ -1444,6 +3290,79 @@ OsTIrus:
         active. Both rows now follow the parameter, and the AM button
         switches to Analog 1 Pole while the CM button switches back to
         Low Pass.
+
+Triplex-R-330/Triplex-D-330/Triplex-X-330:
+
+- [New] Turning a control now shows its value right below it. The plugins
+        use the same parameter readout the other synths have, but the skins
+        never declared it, so a knob gave no numeric feedback at all - the
+        value could only be read off the unit's own display, and only for
+        whatever parameter the firmware happened to be showing.
+
+- [Fix] The patch browser grouped presets under the SRV-330's reverb
+        algorithms on all three units, so every SDE-330 and SDX-330 patch was
+        filed under a reverb name it has nothing to do with. The names now
+        come from the device's own parameter list.
+
+- [Fix] A patch dump taken from real hardware was silently discarded on
+        import unless it happened to have been read from the very first
+        program slot.
+
+- [Fix] Importing a patch file produced one usable patch followed by three
+        unnamed fragments. A program is transmitted as four messages and each
+        of them was taken for a patch of its own; they are now put back
+        together. This also affected the plugin's own saved user banks.
+
+Jade:
+
+- [New] BUG-10255 Double-clicking a tone row solos that tone. Double-clicking
+        it again restores the tone enable configuration from before soloing,
+        including after auditioning another tone.
+
+- [New] BUG-10292 Palette parameters and tone values can be selected directly.
+        Wheel or vertical drag gestures over the parameter-name lane scroll
+        the parameter list and stop cleanly at its first and last rows.
+
+- [Fix] The H8/500 core has been rewritten for performance and accuracy.
+
+- [Fix] The LCD keeps an even pixel grid at any window size. It used to be
+        redrawn at whatever resolution the window happened to give it, which
+        is almost never a whole multiple of the panel's 320x80 dots, so the
+        dots came out unevenly sized. It is now drawn once at a fixed
+        multiple of the panel resolution and scaled by the graphics card.
+
+- [Fix] Envelopes and the tone delay ran at roughly half speed once the
+        emulation had received patch or parameter data over MIDI. The
+        v1.05 firmware has a bug in its "Now Receiving" status display
+        that writes to the wrong memory page, landing on the sound task's
+        timer reload and slowing it down by about 2.1x. The write is now
+        redirected to where the firmware intended it to go.
+
+- [Fix] BUG-10253 Front-panel patch edits now update the plugin parameters
+        live instead of only after the edit debounce has elapsed, so hosts
+        can immediately pick up and automate the changes.
+
+- [Fix] BUG-10260 LCD parameter dragging now maps the parameter's complete
+        value range to one of three vertical travel distances, retaining
+        precision for short lists while keeping wide ranges quick to edit.
+        Acceleration for drag-to-edit has been removed.
+
+- [Fix] BUG-10280 The insertion caret in the Jade patch manager's search
+        fields is inset from the input outline without enlarging the text.
+
+- [Fix] BUG-10282 Double-click reset now restores the bundled initialized-patch
+        value, works from Palette view, and reaches values wider than 127 steps.
+
+- [Fix] BUG-10291 Clicking the patch name on Patch/Common/General now opens a
+        single in-place text editor and no longer activates the individual
+        character fields underneath it.
+
+- [Fix] BUG-10307 Jade no longer accumulates MIDI latency under
+        dense traffic. Their rate-limited MIDI input now uses running
+        status, discards stale queued channel messages after transport jumps,
+        and ignores unsupported MIDI tuning sysex before it consumes serial
+        bandwidth. Post-sysex pauses also elapse while the input is idle
+        instead of unexpectedly delaying later messages.
 
 2.2.15:
 
@@ -1484,6 +3403,176 @@ Framework:
         more than others. This lowers CPU usage and allows running more
         instances at once.
 
+Triplex-R-330:
+
+- [New] A digital reverb, emulated down to its NEC V55 microcontroller and
+        both of its CSP effect processors, running the original firmware.
+
+Triplex-D-330:
+
+- [New] A dimensional space delay. It shares the Triplex-R-330's hardware
+        emulation and runs its own firmware. All 19 algorithms are editable
+        from the front panel and from a parameter page that follows the
+        selected algorithm.
+
+Triplex-X-330:
+
+- [New] A dimensional expander. It shares the Triplex-R-330's hardware
+        emulation and runs its own firmware. All 16 algorithms are editable
+        from the front panel and from a parameter page that follows the
+        selected algorithm.
+
+BlueGiant:
+
+- [Imp] BUG-10274 The FX order is no longer singled out as a separate
+        per-part control on the Performance page. Like every other
+        effects parameter it is edited in the Effects section, which
+        already follows the selected part and its FX source.
+
+2.2.13:
+
+Jade:
+
+- [Fix] macOS: the plugins failed to load on macOS 13 Ventura and earlier,
+        reporting a missing std::pmr symbol. The system C++ library only
+        provides those from macOS 14 onwards, and the 2.2.12 build picked
+        them up from a newer SDK.
+
+2.2.12:
+
+Jade:
+
+- [Fix] In some specific waveforms, like the Loop ones, the EP chip produced
+        distortion and DC offset due to incorrect saturation limit in the DPCM
+        decode math.
+- [Fix] Updated the jadeBeely skin.
+- [Fix] Increased the size of the Patch Manager scrollbars and text in jadeBeely.
+- [Fix] In some expansion patch import, the waveform number field was being
+        decoded incorrecly (especially in the Vintage Synth card).
+- [Fix] Clicks to the tone select buttons were sometimes being lost due to
+        incorrect handling.
+- [Fix] Renaming the patch name from the patch browser was not correctly being
+        sent to the emulator, causing data loss.
+- [Fix] Improved precision/acceleration in the parameter edit drag interaction.
+- [Fix] Disabled patch change interaction when performing a mouse drag in the
+        main view to increaase stability.
+- [Fix] Added correct required expansion metadata to patches from expansion 
+        cards to make custom patch saving easier.
+- [New] Added experimental analog audio out emulation support in the settings.
+- [New] Added experimental rhythm mode support.
+
+2.2.11:
+
+Jade:
+
+- [Fix] Clicking a tone row while the play screen was up did nothing at
+        random. The tone select was sent on a fixed timer that could fire
+        before the page switch had completed, and a select processed on
+        the play screen is dropped for muted tones. It is now sent once
+        the firmware reports the play screen is gone.
+- [Fix] Firmware images other than the validated OS version 1.05 are
+        rejected instead of booting and then misbehaving in ways that
+        look like emulation bugs. When several dumps are present in the
+        ROM folder the validated one is picked regardless of file naming.
+- [Fix] TVF: the low pass and band pass state registers were swapped in
+        the voice register file, the shift into the multiplier was wrong, and
+        the register read port now latches on select as it does on hardware.
+- [Fix] The LCD was stretched slightly non-square in the jadeBeely skin.
+
+2.2.10:
+
+Jade:
+
+- [New] Initial Alpha Build.
+- [New] Added final jadeBeely skin.
+- [New] Hovering a soft key label on the LCD now highlights the matching
+        F1..F6 front panel button for better affordance.
+- [New] Added support for right click on the LCD to press the EXIT button.
+- [Fix] Wave ROM chips are identified by content hash rather than by
+        filename, so a renamed dump still lands in the right slot and a
+        truncated or corrupt one is rejected up front instead of being
+        de-scrambled into garbage PCM.
+
+Goldfinger:
+
+- [New] Step sequencer: an Init button resets the current pattern to the
+        factory default (32 steps, centered controller lanes, 1/16 note
+        length).
+- [New] Step sequencer: steps beyond the pattern length are dimmed, so it
+        is visible at a glance which steps are actually played.
+- [New] The patch manager can now load microQ single dumps. The Q reads
+        them natively; they are tagged with their model (Q or microQ) so
+        the two can be told apart.
+- [Fix] Loading a sound onto a Multi part that the Multi had assigned to a
+        drum map did nothing: the part kept playing the drum map, the part
+        name kept showing the drum map, and editing reported "No Drumsound
+        Edit". Almost a quarter of the factory Multis use a drum map, so
+        this was easy to run into. Such a part is now switched back to a
+        sound bank when a sound is loaded onto it.
+- [Fix] The arpeggiator and step sequencer now follow the host tempo. The Q
+        only reacts to incoming MIDI clock when its global Clock parameter
+        is set to an Auto mode, and it starts up set to Internal; the plugin
+        now switches it to Auto, the same default the microQ already used.
+        Transport start/stop already worked, only the tempo did not follow.
+- [Fix] Data sources containing non-sysex data (for example a .zip file)
+        could produce a bogus patch - a random byte run happened to look
+        like a "Drum Map" - that played as loud static when loaded. Sysex
+        is now validated against the Waldorf manufacturer and model id
+        before it is accepted as a patch.
+- [Fix] The step sequencer pattern is now saved as part of the DAW
+        project state and restored with it. The editor also follows the
+        restored state again after a project is reloaded.
+- [Fix] Step sequencer: rapidly changing a step parameter (for example
+        dragging a step's filter cutoff) no longer lags behind or floods
+        the device. The hardware has no single-step parameter change, so
+        every edit sends a full pattern dump; these are now rate limited
+        and coalesced.
+- [Fix] Step sequencer: edits to steps 8 to 32 now take effect.
+        Previously only the first steps responded; the higher steps were
+        sent with the wrong MIDI addressing and were ignored.
+- [Fix] Switching between Single and Multi mode no longer plays the
+        wrong sound in part 1. On the Q the single mode sound and multi
+        part 1 share one hardware edit buffer; the plugin now restores
+        the correct sound on each switch.
+
+BlueGiant:
+
+- [New] The effects routing (FX order) can now be set per program in
+        Program mode, not only per part in a Performance. It appears as
+        "FX Order" in the Effects section.
+
+- [New] Each part's effects source ("FX Src": the part's own program
+        effects vs the performance's per-part effects) can now be set
+        directly on the Performance page, instead of only in the part's
+        "More" panel.
+
+- [New] FM on/off is now switchable per oscillator: separate FM 1*3,
+        FM 2*3 and FM Noise buttons sit next to each oscillator's Sync
+        knob and switch that pair from Ring Modulation to FM.
+
+- [Fix] BUG-10244 Envelope Sustain Rate now displays as a signed value
+        (-64..+63) instead of 0..127.
+
+- [Fix] BUG-10249 The Oscillator Trigger LED now lights for the
+        percussive (retriggering) mode it selects, instead of for
+        ensemble mode.
+
+- [Fix] BUG-10243 Envelope AD Repeat is a knob now, not an on/off
+        button - the full range (Off, 1..126, Inf) is reachable and
+        displayed by name.
+
+- [Imp] BUG-10247 The oscillator Width knob is dimmed for the waveforms
+        that have no pulse width (Saw, In 1, In 2) and shown normally
+        for Square and Double Saw.
+
+- [Fix] BUG-10248 Changing the filter slope no longer drops a special
+        (dual) filter type such as LP+LP - the type is re-applied, so
+        the filter keeps the setting the panel shows.
+
+- [New] The loaded firmware ROM and the plugin version are displayed
+        next to the tab buttons, along with a donate link, as in the
+        other synths.
+
 2.2.9:
 
 Framework:
@@ -1511,6 +3600,137 @@ Framework:
         strokeRect, beginPath, moveTo, lineTo, rect, arc, ellipse, fill,
         stroke). Skin scripts can draw custom graphics on a canvas.
 
+- [Fix] Fixed a rare permanent freeze of the audio pipeline and a rare
+        crash, most likely with several plugin instances loading or running
+        at once. An internal semaphore posted too many wakeups when audio
+        frames were pushed in batches, letting a consumer read a frame that
+        had not been produced yet.
+
+Jade:
+
+- [New] Initial Build
+
+Goldfinger:
+
+- [New] Step sequencer: the Start/Stop button now has an LED that shows
+        whether the sequencer is running. It also reflects the state when
+        the sequencer is started or stopped via host transport sync.
+- [New] Step sequencer: the note of a step is now selected from a
+        dropdown showing note names instead of being dialed in on a knob.
+- [New] Step sequencer: every step has a Learn button that assigns the
+        next played MIDI note to that step.
+- [Fix] The version overlay on the LCD showed "Vavra" instead of
+        "Goldfinger".
+- [Fix] Buttons that are not toggles had no pressed state.
+- [New] Four color schemes for the qDefault skin, selectable on the Skin
+        settings page: the original yellow Q, the blue Q, the red Q+ and
+        a Phoenix edition. Each has its own panel print, knob indicator
+        and display colors.
+
+BlueGiant:
+
+- [Fix] The arpeggiator Latch switch now holds the arpeggio when you release
+        the keys. It was sending a controller value too low to register as
+        "on", so it never latched.
+
+- [Fix] macOS and Linux: the plugin could take a couple of minutes to appear,
+        or hang on load entirely (Apple Silicon especially). The emulated
+        microcontroller that boots the firmware was starved by the nine DSP
+        emulation threads, which ran at a higher scheduling priority; on
+        Apple Silicon they were additionally confined to the efficiency
+        cores. Boot now completes in a few seconds.
+
+- [Fix] Loading a project could leave some parts on the wrong (default)
+        patch while the UI showed the right name, most often with several
+        instances loading at once. The saved state was pushed to the
+        emulated hardware in one burst; if its firmware was busy, its
+        receive buffer overflowed, it reported "Missing data packet" and
+        the remaining programs of the restore were never loaded. The
+        restore is now delivered one dump at a time, waiting for the
+        firmware to accept each one.
+
+2.2.8:
+
+BlueGiant:
+
+- [New] Factory Drum Maps now appear in the Patch Manager. Each is a bank
+        of 50 drum programs (one sound per key); the factory maps are
+        listed "Drum Map A" ... "Drum Map H".
+
+- [New] The factory demo track can now be picked from the plugin. While a
+        demo plays, the first three part buttons switch between the three
+        demos (as on the hardware), and the playing demo's button lights up.
+
+- [New] Per-part MIDI activity indicators: a ring lights up around a part
+        button when MIDI arrives on that part's channel.
+
+- [Fix] BUG-10231 Note timing is now tight and lands where the host
+        expects it. Chords were strummed, notes drifted under CPU load, and
+        offline exports played about a tenth of a second early. The emulated
+        microcontroller no longer stops to wait on a voice DSP while routing
+        notes (a non-blocking queue), the plugin now reports its true
+        latency to the host, and redundant MIDI bytes are trimmed. Exported
+        notes now sit on the beat within a millisecond, where they were over
+        10ms late and wandered by 12ms. Realtime playback is unaffected.
+
+- [Fix] All 1024 factory programs are now available in the Patch Manager:
+        each Program bank holds its full 128 presets (only 64 were shown),
+        and banks E-H, previously missing, are included. Performance banks
+        likewise hold 128 each.
+
+- [Fix] Factory programs now load their own effect settings (chorus,
+        distortion, EQ, reverb, delay and more) instead of a shared default;
+        the per-program effects data in the factory flash was not read.
+
+- [Fix] BUG-10234 The Part FX button now selects the effects you actually
+        hear, and the Effects section shows them. The flag was saved
+        inverted; editing an effect changed the part's and the program's
+        copy at once (which could pan a sound hard left on reload); and the
+        section showed the wrong block. Toggling now updates the section, and
+        DAW/front-panel changes are picked up. (A project saved by an earlier
+        version loads with the button inverted once - toggle it twice to
+        store it correctly.)
+
+- [Fix] BUG-10230 The reverb type can now be chosen from its 16 named
+        algorithms (Small Room, Large Plate, the Gated types and more) via a
+        new Effects drop-down. It and the early-reflection level - which
+        shared one byte as a single combined knob - are now separate
+        controls.
+
+- [Fix] Loading a performance from the Patch Manager no longer leaves the
+        plugin believing the device is in program mode, so edits are no
+        longer remembered against the wrong sound and a part's MIDI channel
+        can be changed.
+
+- [Fix] Loading a factory performance now transfers the complete dump, so
+        performances load reliably. Previously every second load failed with
+        "Missing data packet" and the performance name did not update.
+
+- [Fix] Third-party soundset files now load in the Patch Manager. Bank
+        dumps store each program as a "dump to a memory slot" (a different
+        sysex type than an edit-buffer dump), which was silently skipped, so
+        soundset .syx/.mid files showed nothing.
+
+- [Fix] Reverb Type and Early Ref Level are now sent as a normal controller
+        instead of by re-uploading a sound dump, so changing them no longer
+        reloads the rest of a performance.
+
+- [Fix] Dense multi-part playing is no longer smeared by the MIDI throttle:
+        the 31250-baud pacing is applied only to bulk sysex dumps; notes,
+        controllers and other live traffic are sent without delay.
+
+- [Fix] Loud mixes no longer clip harshly - the combined voice+FX DSP
+        output is saturated to the signed 24-bit range instead of wrapping
+        at full scale.
+
+- [Fix] The oscillator bend range is now recalled correctly when a patch
+        loads. It was read with the wrong offset, so a loaded program forced
+        the bend range to a wrong value (usually the maximum) on all three
+        oscillators instead of the value stored in the patch.
+
+- [Fix] Master Volume is now a single global control instead of behaving as a
+        per-part parameter.
+
 2.2.7:
 
 Framework:
@@ -1526,6 +3746,10 @@ Osirus:
 - [Change] Osirus now ships with the Galaxpel skin only. The Hoverland
         and Trancy skins have been removed from the build. Existing users
         of those skins will fall back to Galaxpel.
+
+BlueGiant:
+
+- [New] Initial Build
 
 2.2.6:
 

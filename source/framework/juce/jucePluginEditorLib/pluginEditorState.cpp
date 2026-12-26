@@ -15,10 +15,12 @@
 #include "dsp56kBase/logging.h"
 
 #include "juceRmlUi/juceRmlComponent.h"
+#include "juceRmlUi/rmlElemCanvas.h"
 #include "juceRmlUi/rmlHelper.h"
 
 #include "RmlUi/Core/Context.h"
 #include "RmlUi/Core/ElementDocument.h"
+#include "RmlUi/Core/StyleSheetContainer.h"
 
 namespace
 {
@@ -35,7 +37,7 @@ namespace jucePluginEditorLib
 PluginEditorState::PluginEditorState(Processor& _processor, pluginLib::Controller& _controller, std::vector<Skin> _includedSkins)
 	: m_processor(_processor), m_includedSkins(std::move(_includedSkins))
 {
-	if (m_processor.getConfig().getBoolValue("supportDspBridge", false))
+	if (m_processor.getFeatures().dspBridge && m_processor.getConfig().getBoolValue("supportDspBridge", false))
 		m_remoteServerList.reset(new bridgeClient::ServerList(getPluginDesc(_processor)));
 
 	juce::File(getSkinFolder()).createDirectory();
@@ -50,6 +52,19 @@ PluginEditorState::PluginEditorState(Processor& _processor, pluginLib::Controlle
 
 PluginEditorState::~PluginEditorState()
 = default;
+
+void PluginEditorState::destroyEditor()
+{
+	if (!m_editor)
+		return;
+
+	// The product's editor and the base editor take elements out of the tree in their destructors, without the RmlUi
+	// lock, while the render thread of a shown editor still draws that tree (BUG-10530: crash on a skin change)
+	if (auto* rmlComponent = m_editor->getRmlComponent())
+		rmlComponent->stopRendering();
+
+	m_editor.reset();
+}
 
 int PluginEditorState::getWidth() const
 {
@@ -160,7 +175,7 @@ bool PluginEditorState::loadSkin(const Skin& _skin, const uint32_t _fallbackInde
 		getEditor()->getPerInstanceConfig(m_instanceConfig);
 
 		hasSettingsOpened = m_editor->settingsOpened();
-		m_editor.reset();
+		destroyEditor();
 	}
 
 	m_rootScale = 1.0f;
@@ -171,6 +186,11 @@ bool PluginEditorState::loadSkin(const Skin& _skin, const uint32_t _fallbackInde
 		if(skin.folder.empty() && !m_processor.findResource(skin.filename))
 		{
 			skin.folder = baseLib::filesystem::validatePath(getSkinFolder() + skin.displayName);
+
+			// not there either: an embedded skin that this build no longer has, the default skin instead
+			const auto skinFile = Editor::getAbsoluteSkinFolder(m_processor, skin.folder) + skin.filename;
+			if (!m_includedSkins.empty() && !juce::File(juce::String::fromUTF8(skinFile.c_str())).existsAsFile())
+				skin = m_includedSkins[0];
 		}
 
 		if (!skin.folder.empty())
@@ -187,6 +207,11 @@ bool PluginEditorState::loadSkin(const Skin& _skin, const uint32_t _fallbackInde
 		m_editor->create();
 
 		m_editor->getRmlComponent()->enableDebugger(m_processor.getConfig().getBoolValue("enableRmlUiDebugger", false));
+
+		// the theme lives on the context and is lost with the old document, re-apply it for the new skin.
+		// If the new skin does not declare the stored theme, applyTheme() simply activates nothing.
+		m_currentTheme = m_processor.getConfig().getValue("skinTheme", "").toStdString();
+		applyTheme();
 
 		getEditor()->onOpenMenu.addListener([this](Editor*, const Rml::Event& _event)
 		{
@@ -294,7 +319,7 @@ bool PluginEditorState::loadSkin(const Skin& _skin, const uint32_t _fallbackInde
 
 		genericUI::MessageBox::showOk(genericUI::MessageBox::Icon::Warning, m_processor.getProperties().name + " - Skin load failed", _err.what());
 
-		m_editor.reset();
+		destroyEditor();
 
 		if(_fallbackIndex >= m_includedSkins.size())
 			return false;
@@ -417,11 +442,14 @@ void PluginEditorState::openMenu(const Rml::Event& _event)
 
 	menu.addSubMenu("GUI Scale", std::move(scaleMenu));
 
-	menu.addSeparator();
+	const bool lockRegions = m_processor.getFeatures().lockRegions;
+
+	if (lockRegions)
+		menu.addSeparator();
 
 	auto& regions = m_processor.getController().getParameterDescriptions().getRegions();
 
-	if(!regions.empty())
+	if(!regions.empty() && lockRegions)
 	{
 		const auto part = m_processor.getController().getCurrentPart();
 
@@ -464,12 +492,14 @@ void PluginEditorState::openMenu(const Rml::Event& _event)
 	}
 
 	initContextMenu(menu);
+	getEditor()->initContextMenu(menu);
 
 	if(auto* editor = dynamic_cast<Editor*>(getEditor()))
 	{
 		if(auto* pm = editor->getPatchManager())
 		{
 			menu.addSeparator();
+			editor->addPatchMenuEntries(menu);
 
 #ifdef JUCE_MAC
 			const std::string ctrlName = "Cmd";
@@ -513,10 +543,14 @@ Skin PluginEditorState::readSkinFromConfig() const
 {
 	auto& config = m_processor.getConfig();
 
+	const auto keySkinDisplayName = "skinDisplayName" + m_skinConfigSuffix;
+	const auto keySkinFile = "skinFile" + m_skinConfigSuffix;
+	const auto keySkinFolder = "skinFolder" + m_skinConfigSuffix;
+
 	Skin skin;
-	skin.displayName = config.getValue("skinDisplayName", "").toStdString();
-	skin.filename = config.getValue("skinFile", "").toStdString();
-	skin.folder = config.getValue("skinFolder", "").toStdString();
+	skin.displayName = config.getValue(juce::String(keySkinDisplayName), "").toStdString();
+	skin.filename = config.getValue(juce::String(keySkinFile), "").toStdString();
+	skin.folder = config.getValue(juce::String(keySkinFolder), "").toStdString();
 
 	if (skin.folder.empty())
 	{
@@ -524,15 +558,23 @@ Skin PluginEditorState::readSkinFromConfig() const
 		if (baseLib::filesystem::hasExtension(skin.filename, ".json"))
 		{
 			skin.filename = baseLib::filesystem::stripExtension(skin.filename) + ".rml";
-			config.setValue("skinFile", juce::String::fromUTF8(skin.filename.c_str()));
+			config.setValue(juce::String(keySkinFile), juce::String::fromUTF8(skin.filename.c_str()));
 		}
 
 		// if the skin is embedded, we do not know the files that this skin was made of. Find them
+		bool included = false;
 		for (const auto & s : m_includedSkins)
 		{
 			if (s.filename == skin.filename)
+			{
 				skin.files = s.files;
+				included = true;
+			}
 		}
+
+		// an embedded skin that this build does not offer, the default skin instead
+		if (!included)
+			skin = {};
 	}
 
 	// do not load legacy skins automatically anymore, revert to default skin
@@ -542,13 +584,85 @@ Skin PluginEditorState::readSkinFromConfig() const
 	return skin;
 }
 
+std::vector<std::string> PluginEditorState::getAvailableThemes() const
+{
+	if (!m_editor)
+		return {};
+
+	const auto* doc = m_editor->getDocument();
+
+	if (!doc)
+		return {};
+
+	const auto* container = doc->GetStyleSheetContainer();
+
+	if (!container)
+		return {};
+
+	std::vector<std::string> themes;
+
+	for (const auto& name : container->GetThemeNames())
+	{
+		// themes that the framework drives itself are not color schemes and must not be offered. They also
+		// must not be touched by applyTheme(), which deactivates everything in this list that is not current.
+		if (name == juceRmlUi::g_advancedRendererTheme)
+			continue;
+
+		themes.emplace_back(name);
+	}
+
+	return themes;
+}
+
+void PluginEditorState::setCurrentTheme(const std::string& _theme)
+{
+	m_currentTheme = _theme;
+	m_processor.getConfig().setValue("skinTheme", juce::String::fromUTF8(_theme.c_str()));
+	applyTheme();
+}
+
+void PluginEditorState::applyTheme() const
+{
+	if (!m_editor)
+		return;
+
+	auto* doc = m_editor->getDocument();
+
+	if (!doc)
+		return;
+
+	auto* context = doc->GetContext();
+
+	if (!context)
+		return;
+
+	// RmlUi keeps active themes in a set, several can be active at once. A color scheme is a single
+	// choice, so deactivate every other theme the skin declares to keep the selection exclusive.
+	for (const auto& theme : getAvailableThemes())
+		context->ActivateTheme(theme, theme == m_currentTheme);
+
+	// Canvas backed elements such as the LCD cache their rendered image and only repaint when their
+	// content changes. A theme switch changes their colors but not their content, so they would keep
+	// painting the previous theme until something else happens to redraw them.
+	std::function<void(Rml::Element*)> repaintCanvases = [&](Rml::Element* _element)
+	{
+		if (auto* canvas = dynamic_cast<juceRmlUi::ElemCanvas*>(_element))
+			canvas->repaint();
+
+		for (int i = 0; i < _element->GetNumChildren(true); ++i)
+			repaintCanvases(_element->GetChild(i));
+	};
+
+	repaintCanvases(doc);
+}
+
 void PluginEditorState::writeSkinToConfig(const Skin& _skin) const
 {
 	auto& config = m_processor.getConfig();
 
-	config.setValue("skinDisplayName", _skin.displayName.c_str());
-	config.setValue("skinFile", juce::String::fromUTF8(_skin.filename.c_str()));
-	config.setValue("skinFolder", juce::String::fromUTF8(_skin.folder.c_str()));
+	config.setValue(juce::String("skinDisplayName" + m_skinConfigSuffix), _skin.displayName.c_str());
+	config.setValue(juce::String("skinFile" + m_skinConfigSuffix), juce::String::fromUTF8(_skin.filename.c_str()));
+	config.setValue(juce::String("skinFolder" + m_skinConfigSuffix), juce::String::fromUTF8(_skin.folder.c_str()));
 }
 
 }

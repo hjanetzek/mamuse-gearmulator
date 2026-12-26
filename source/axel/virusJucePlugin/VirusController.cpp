@@ -1,5 +1,6 @@
 #include "VirusController.h"
 
+#include <algorithm>
 #include <fstream>
 
 #include "ParameterNames.h"
@@ -140,6 +141,24 @@ namespace virus
 		{
 			if(!m_frontpanelState.fromMidiEvent(_msg))
 				return false;
+
+			// The same LEDs as the Leds class draws, without its brightness curve. The A/B/C drive LFO 1 and 2, the
+			// TI all three and the logo, the Snow only its logo, with the tempo
+			const auto model = m_processor.getModel();
+			const auto ti = virusLib::isTIFamily(model);
+			const auto snow = model == virusLib::DeviceModel::Snow;
+			const auto& fp = m_frontpanelState;
+
+			auto setLed = [this](const size_t _index, const bool _driven, const float _phase)
+			{
+				m_ledBrightness[_index].store(_driven ? 1.0f - std::clamp(_phase, 0.0f, 1.0f) : -1.0f, std::memory_order_relaxed);
+			};
+
+			setLed(0, !snow, fp.m_lfoPhases[0]);
+			setLed(1, !snow, fp.m_lfoPhases[1]);
+			setLed(2, ti && !snow, fp.m_lfoPhases[2]);
+			setLed(3, ti, snow ? fp.m_bpm : fp.m_logo);
+
 			onFrontPanelStateChanged(m_frontpanelState);
 			return true;
 		}
@@ -199,8 +218,9 @@ namespace virus
 		}
 		else if(_source == synthLib::MidiEventSource::Device)
 		{
-			// TI DSP sends parameter changes back as sysex, unsure why. Ignore them as it stops
-			// host automation because the host thinks we "edit" the parameter
+			// The TI OS reports a parameter change that reached it as a front panel command, while ours reach it as MIDI
+			// (Microcontroller::sendParameterChange). Ignore reports anyway, a host stops its automation of a parameter
+			// it thinks we edited
 			return;
 		}
 
@@ -209,13 +229,9 @@ namespace virus
 		const auto fromDevice = _source == synthLib::MidiEventSource::Device;
 		const auto origin = fromDevice ? pluginLib::Parameter::Origin::PresetChange : midiEventSourceToParameterOrigin(_source);
 
-		bool changed = false;
-
 		auto apply = [&](pluginLib::Parameter* _param)
 		{
-			const auto prev = _param->getUnnormalizedValue();
 			_param->setValueFromSynth(value, origin);
-			changed |= _param->getUnnormalizedValue() != prev;
 		};
 
     	if (partParams.empty() && part != 0 && part != virusLib::SINGLE)
@@ -241,8 +257,8 @@ namespace virus
 		for (const auto& param : partParams)
 			apply(param);
 
-		// the host reads the values again, it was not notified of the change
-		if (fromDevice && changed)
+		// the host reads the values again if one changed, it was not notified of the change
+		if (fromDevice)
 			onPresetParametersChanged();
 
 		// TODO:
@@ -362,6 +378,9 @@ namespace virus
 	void Controller::setCurrentPartPresetSource(uint8_t _part, PresetSource _source)
 	{
         m_currentPresetSource[_part] = _source;
+
+		if(_part == 0)
+			m_presetSourceMultiMode = isMultiMode();
 	}
 
 	virusLib::BankNumber Controller::getCurrentPartBank(const uint8_t _part) const
@@ -376,6 +395,11 @@ namespace virus
 
 	Controller::PresetSource Controller::getCurrentPartPresetSource(uint8_t _part) const
 	{
+		// part 0 is the single in single mode and the first part in multi mode: after a switch of the play mode it
+		// plays another patch than the patch manager loaded
+		if(_part == 0 && m_currentPresetSource[0] == PresetSource::Browser && m_presetSourceMultiMode != isMultiMode())
+			return PresetSource::Unknown;
+
         return m_currentPresetSource[_part];
 	}
 
@@ -435,10 +459,31 @@ namespace virus
 		}
 		else
 		{
-			if (_channel == 0)
+			const auto idx = getParameterIndexByName(g_paramMidiChannel);
+
+			if(idx == pluginLib::Controller::InvalidParameterIndex)
+				return parts;
+
+			const auto v = getParameter(idx, 0);
+			if(v->getUnnormalizedValue() == _channel)
 				parts.push_back(0);
 		}
 		return parts;
+	}
+
+	bool Controller::getLedBrightness(const std::string& _name, float& _brightness) const
+	{
+		static constexpr const char* g_ledNames[] = {"lfo1", "lfo2", "lfo3", "logo"};
+
+		for(size_t i=0; i<std::size(g_ledNames); ++i)
+		{
+			if(_name != g_ledNames[i])
+				continue;
+
+			_brightness = m_ledBrightness[i].load(std::memory_order_relaxed);
+			return _brightness >= 0.0f;
+		}
+		return false;
 	}
 
 	void Controller::parseSingle(const pluginLib::SysEx& _msg, const pluginLib::MidiPacket::Data& _data, const pluginLib::MidiPacket::ParamValues& _parameterValues)
@@ -469,7 +514,11 @@ namespace virus
 
 			const uint8_t ch = patch.progNumber == virusLib::SINGLE ? 0 : patch.progNumber;
 
-            const auto locked = m_locking.getLockedParameterNames(ch);
+			const auto isStateSync = m_pendingStateSyncs[ch] > 0;
+			if(isStateSync)
+				--m_pendingStateSyncs[ch];
+
+            const auto locked = isStateSync ? std::unordered_set<std::string>() : m_locking.getLockedParameterNames(ch);
 
 			// if there are locked parameters and the current values in the received preset do not match
 			// the values of the parameters that are locked, create a new preset that contains all
@@ -497,7 +546,7 @@ namespace virus
 
             onPresetParametersChanged();
 
-            if(m_currentPresetSource[ch] != PresetSource::Browser)
+            if(getCurrentPartPresetSource(ch) != PresetSource::Browser)
             {
 	            bool found = false;
 	            for(size_t b=0; b<m_singles.size() && !found; ++b)
@@ -532,8 +581,9 @@ namespace virus
                 m_currentBank[ch] = virusLib::BankNumber::EditBuffer;
             }
 
+			// the part, not the program number: in single mode that is virusLib::SINGLE, which is no part
 			if (onProgramChange)
-				onProgramChange(patch.progNumber);
+				onProgramChange(ch);
 		}
 		else
 		{
@@ -633,12 +683,16 @@ namespace virus
 				for(const auto& p : parts)
 				{
 					const auto v = getParameter(idx, p);
-					if(v->getUnnormalizedValue() == channel)
-						requestSingle(toMidiByte(virusLib::BankNumber::EditBuffer), p);
+					if(v->getUnnormalizedValue() != channel)
+						continue;
+					// the part no longer plays what the patch manager loaded, it may select what it plays now
+					m_currentPresetSource[p] = PresetSource::Unknown;
+					requestSingle(toMidiByte(virusLib::BankNumber::EditBuffer), p);
 				}
 			}
 			else
 			{
+				m_currentPresetSource[0] = PresetSource::Unknown;
 				requestSingle(toMidiByte(virusLib::BankNumber::EditBuffer), virusLib::SINGLE);
 			}
 			return true;
@@ -673,6 +727,10 @@ namespace virus
     {
 		requestTotal();
 		requestArrangement();
+
+		// the arrangement comes with one edit buffer single per part, in either play mode
+		for (auto& s : m_pendingStateSyncs)
+			++s;
 	}
 
     uint8_t Controller::getPartCount() const
@@ -771,6 +829,10 @@ namespace virus
     {
         const auto& desc = _parameter.getDescription();
 
+        // The A, B and C have no parameter for the value of a soft knob, only its destination is one
+        if (desc.isSoftKnob() && !virusLib::isTIFamily(m_defaultModel))
+            return;
+
         // In single mode a Virus applies a parameter of the single only if it is addressed to the single, as a
         // program change is. The emulation takes part 0 as well, the hardware does not (BUG-10306)
         auto part = _parameter.getPart();
@@ -790,6 +852,47 @@ namespace virus
         data.insert(std::make_pair(pluginLib::MidiDataType::ParameterValue, _value));
 
     	return sendSysEx(MidiPacketType::ParameterChange, data);
+    }
+
+    void Controller::sendSoftKnobMidi(const pluginLib::Parameter& _softKnob, const pluginLib::ParamValue _value) const
+    {
+        const auto part = _softKnob.getPart();
+        const auto multiMode = isMultiMode();
+
+        if(!multiMode && part != 0)
+            return;
+
+        for(size_t i=0; i<std::size(g_paramSoftKnobs); ++i)
+        {
+            if(_softKnob.getDescription().name != g_paramSoftKnobs[i])
+                continue;
+
+            const auto* channel = multiMode ? getParameter(g_paramPartMidiChannel, part) : getParameter(g_paramMidiChannel, 0);
+            const auto* controller = getParameter(g_paramSoftKnobControllers[i], 0);
+
+            // the Virus sends it to its MIDI output and does not process it itself
+            getProcessor().sendMidiOutput(synthLib::SMidiEvent(synthLib::MidiEventSource::Editor,
+                static_cast<uint8_t>(synthLib::M_CONTROLCHANGE | (channel->getUnnormalizedValue() & 0x0f)),
+                static_cast<uint8_t>(controller->getUnnormalizedValue()), static_cast<uint8_t>(_value)));
+            return;
+        }
+    }
+
+    bool Controller::isValueAvailable(const pluginLib::Parameter& _parameter, const pluginLib::ParamValue _value) const
+    {
+        // The OS of the A and B ends its list of soft knob destinations at Arp Hold. The C appended the mid EQ and the
+        // amounts of Assign 4 to 6, which the A and B do not have
+        constexpr pluginLib::ParamValue lastDestinationAB = 111;
+
+        if(_value <= lastDestinationAB)
+            return true;
+
+        const auto model = m_processor.getModel();
+        if(model != virusLib::DeviceModel::A && model != virusLib::DeviceModel::B)
+            return true;
+
+        const auto& name = _parameter.getDescription().name;
+        return std::find(std::begin(g_paramSoftKnobDestinations), std::end(g_paramSoftKnobDestinations), name) == std::end(g_paramSoftKnobDestinations);
     }
 
     synthLib::SysexBuffer Controller::createSingleDump(uint8_t _part, uint8_t _bank, uint8_t _program)

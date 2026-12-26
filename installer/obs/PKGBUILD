@@ -8,12 +8,22 @@ pkgname=(
   theusualsuspects-osirus
   theusualsuspects-ostirus
   theusualsuspects-vavra
+  theusualsuspects-goldfinger
   theusualsuspects-xenia
   theusualsuspects-nodalred2x
   theusualsuspects-je8086
+  theusualsuspects-bluegiant
   theusualsuspects-88emu
+  theusualsuspects-jade
+  theusualsuspects-soniqvx
+  theusualsuspects-candyverb
+  theusualsuspects-digispace
+  theusualsuspects-ol3s
+  theusualsuspects-triplexd330
+  theusualsuspects-triplexr330
+  theusualsuspects-triplexx330
 )
-pkgver=2.2.27
+pkgver=2.2.32
 pkgrel=1
 pkgdesc='Emulations of classic virtual analog synthesizers'
 arch=('x86_64' 'aarch64')
@@ -22,7 +32,8 @@ license=('GPL-3.0-or-later')
 # pacman detects no dependencies, and JUCE loads the X11 libraries at run time: list them all.
 depends=('alsa-lib' 'libglvnd' 'libx11' 'libxext' 'libxinerama' 'libxrandr' 'libxcursor')
 # freetype2 and fontconfig: JUCE builds juceaide as a host tool that needs the system headers.
-makedepends=('cmake' 'ninja' 'freetype2' 'fontconfig' 'libxcomposite')
+# jack2: the JACK headers for the standalones, JUCE loads libjack at run time (pipewire-jack or jack2).
+makedepends=('cmake' 'ninja' 'freetype2' 'fontconfig' 'libxcomposite' 'jack2')
 options=('!debug')
 source=("TheUsualSuspects-$pkgver.tar.xz")
 sha256sums=('SKIP')
@@ -80,6 +91,11 @@ package_theusualsuspects-vavra() {
   _package_synth Vavra
 }
 
+package_theusualsuspects-goldfinger() {
+  pkgdesc='Waldorf Q emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth Goldfinger
+}
+
 package_theusualsuspects-xenia() {
   pkgdesc='Waldorf Microwave II and XT emulation (VST2, VST3, CLAP, LV2)'
   _package_synth Xenia
@@ -95,10 +111,55 @@ package_theusualsuspects-je8086() {
   _package_synth JE8086
 }
 
+package_theusualsuspects-bluegiant() {
+  pkgdesc='Novation Supernova II and Nova II emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth BlueGiant
+}
+
 package_theusualsuspects-88emu() {
   pkgdesc='Roland Sound Canvas, MT-32 and CM emulation (88emuPlayer and 88EmuCli)'
   install -d "$pkgdir/usr/bin"
   cp -a "$srcdir/stage/usr/bin/88emuPlayer" "$srcdir/stage/usr/bin/88EmuCli" "$pkgdir/usr/bin/"
   install -Dm644 "$srcdir/$_src/LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
-  install -Dm644 "$srcdir/$_src/doc/88emu_readme.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "$srcdir/$_src/doc/readme/88emuPlayer.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
+
+package_theusualsuspects-jade() {
+  pkgdesc='Roland JD-990 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth Jade
+}
+
+package_theusualsuspects-soniqvx() {
+  pkgdesc='Ensoniq VFX, VFX-SD and SD-1 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth SoniqVX
+}
+
+package_theusualsuspects-candyverb() {
+  pkgdesc='Roland DEP-5 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth CandyVerb
+}
+
+package_theusualsuspects-digispace() {
+  pkgdesc='Roland RE-3 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth DigiSpace
+}
+
+package_theusualsuspects-ol3s() {
+  pkgdesc='Roland SE-70 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth OL-3S
+}
+
+package_theusualsuspects-triplexd330() {
+  pkgdesc='Roland SDE-330 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth Triplex-D-330
+}
+
+package_theusualsuspects-triplexr330() {
+  pkgdesc='Roland SRV-330 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth Triplex-R-330
+}
+
+package_theusualsuspects-triplexx330() {
+  pkgdesc='Roland SDX-330 emulation (VST2, VST3, CLAP, LV2)'
+  _package_synth Triplex-X-330
 }

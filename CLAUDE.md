@@ -67,7 +67,8 @@ source/
 ├── axel/         Access
 ├── waldi/        Waldorf — common/, microq/, xt/
 ├── claudia/      Clavia
-└── ronaldo/      Roland — common/, custom_chips/, je8086/, 88emu/
+├── ronaldo/      Roland — common/, custom_chips/, je8086/, 88emu/
+└── enzo/         Ensoniq — common/, soniqvx/
 ```
 
 The rule for placing something new: `<maker>/<family>/<target-dir>`, plus
@@ -94,6 +95,7 @@ includes like `../../foo/bar.h` — they break the next time anything moves.
 | Xenia | Waldorf MW II/XT | `waldi/xt/xtLib/` | `waldi/xt/xtJucePlugin/` |
 | Nodal Red 2x | Nord Lead/Rack 2x | `claudia/n2x/n2xLib/` | `claudia/n2x/n2xJucePlugin/` |
 | JE-8086 | Roland JP-8000 / JP-8080 | `ronaldo/je8086/jeLib/` | `ronaldo/je8086/jeJucePlugin/` |
+| SoniqVX | Ensoniq VFX / VFX-SD / SD-1 | `enzo/soniqvx/soniqVxLib/` | `enzo/soniqvx/soniqVxJucePlugin/` |
 | DSPBridge | Network bridge | `framework/tools/bridge/` | — |
 
 Shared per-manufacturer code: `waldi/common/wLib/` (microQ + XT), `ronaldo/common/` and `ronaldo/custom_chips/` (Roland).
@@ -248,7 +250,7 @@ The Microwave II/XT and microQ support voice expansion via extra DSP boards; in 
 
 ## CI/CD
 
-**GitHub Actions** (`.github/workflows/`): `cmake.yml` (matrix: Ubuntu, macOS 14, Windows 2022, default + Ninja generators), `nightly.yml`, `release.yml`. Linux CI deps: `sudo apt install -y libgl1-mesa-dev xorg-dev libasound2-dev`.
+**GitHub Actions** (`.github/workflows/`): `cmake.yml` (matrix: Ubuntu, macOS 15, Windows 2022, default + Ninja generators), `nightly.yml`, `release.yml`. Linux CI deps: `sudo apt install -y libgl1-mesa-dev xorg-dev libasound2-dev libcurl4-openssl-dev libjack-jackd2-dev` (without the JACK headers the Linux standalones lose JACK, CMake warns).
 
 **Jenkins** (private) — three jobs:
 - **`dsp56300_main`** — single-platform build, inline pipeline (`scripts/Jenkinsfile` is a manually-synced mirror, not loaded from SCM). Stages: Checkout → Compile → Pack → Integration Tests → Deploy → Upload → GitHub. Params: `Branch`, `AgentLabel`, `Synths` (cmake `-D` flag string), `DisplayName`, `FXPlugins`, `Deploy`, `Upload`, `GitHub`, `IntegrationTests`, `UploadFolder`.

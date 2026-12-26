@@ -4,6 +4,7 @@
 
 #include "rmlDataProvider.h"
 #include "rmlHelper.h"
+#include "rmlCanvasFrame.h"
 
 #include "baseLib/filesystem.h"
 
@@ -47,6 +48,16 @@ namespace juceRmlUi
 
 	void RendererProxy::RenderGeometry(Rml::CompiledGeometryHandle _geometry, Rml::Vector2f _translation, Rml::TextureHandle _texture)
 	{
+		if (auto* f = canvasFrame())
+		{
+			if (f->insideCanvas)
+			{
+				if (f->texture || !_texture) f->eligible = false;
+				f->texture = _texture;
+			}
+			f->commands.push_back({CanvasFrame::Geometry, _geometry, CanvasFrame::floatBits(_translation.x),
+				CanvasFrame::floatBits(_translation.y), f->insideCanvas ? 0 : _texture, f->insideCanvas});
+		}
 		addRenderFunction([this, _geometry, _translation, _texture]
 		{
 			if (const auto realGeometry = getRealHandle<HandleCompiledGeometry>(_geometry))
@@ -173,6 +184,7 @@ namespace juceRmlUi
 
 	void RendererProxy::EnableScissorRegion(bool _enable)
 	{
+		if (auto* f = canvasFrame()) f->commands.push_back({CanvasFrame::ScissorEnabled, _enable});
 		addRenderFunction([this, _enable]
 		{
 			m_renderer->EnableScissorRegion(_enable);
@@ -181,6 +193,9 @@ namespace juceRmlUi
 
 	void RendererProxy::SetScissorRegion(Rml::Rectanglei _region)
 	{
+		if (auto* f = canvasFrame())
+			f->commands.push_back({CanvasFrame::Scissor, uintptr_t(_region.Left()), uintptr_t(_region.Top()),
+				uintptr_t(_region.Right()), uintptr_t(_region.Bottom())});
 		addRenderFunction([this, _region]
 		{
 			m_renderer->SetScissorRegion(_region);
@@ -189,6 +204,7 @@ namespace juceRmlUi
 
 	void RendererProxy::EnableClipMask(const bool _enable)
 	{
+		if (auto* f = canvasFrame()) f->commands.push_back({CanvasFrame::ClipEnabled, _enable});
 		addRenderFunction([this, _enable]
 		{
 			m_renderer->EnableClipMask(_enable);
@@ -197,6 +213,9 @@ namespace juceRmlUi
 
 	void RendererProxy::RenderToClipMask(Rml::ClipMaskOperation _operation, Rml::CompiledGeometryHandle _geometry, Rml::Vector2f _translation)
 	{
+		if (auto* f = canvasFrame())
+			f->commands.push_back({CanvasFrame::Clip, uintptr_t(_operation), _geometry,
+				CanvasFrame::floatBits(_translation.x), CanvasFrame::floatBits(_translation.y)});
 		addRenderFunction([this, _operation, _geometry, _translation]
 		{
 			if (const auto realGeometry = getRealHandle<HandleCompiledGeometry>(_geometry))
@@ -208,6 +227,11 @@ namespace juceRmlUi
 
 	void RendererProxy::SetTransform(const Rml::Matrix4f* _transform)
 	{
+		if (auto* f = canvasFrame())
+		{
+			if (_transform) f->eligible = false;
+			else f->commands.push_back({CanvasFrame::NoTransform});
+		}
 		const auto isNull = _transform == nullptr;
 
 		Rml::Matrix4f m;
@@ -333,8 +357,11 @@ namespace juceRmlUi
 
 	Rml::CompiledFilterHandle RendererProxy::CompileFilter(const Rml::String& _name, const Rml::Dictionary& _parameters)
 	{
+		// A renderer without filters gets a handle with nothing behind it: CompositeLayers drops it, so the element is
+		// drawn without the effect. RmlUi takes an empty handle for an error and logs it again whenever the element's
+		// effects are rebuilt, on every press or knob change of a skin that uses filter (BUG-10441)
 		if (!canFilter())
-			return {};
+			return createDummyHandle();
 
 		auto dummyHandle = createDummyHandle();
 		addRenderFunction(dummyHandle, [this, dummyHandle, name = _name, parameters = _parameters]
@@ -456,6 +483,36 @@ namespace juceRmlUi
 		return !m_renderFunctions.empty();
 	}
 
+	CanvasFrame& RendererProxy::enableCanvasFrame()
+	{
+		if (!m_canvasFrame) m_canvasFrame = std::make_unique<CanvasFrame>();
+		return *m_canvasFrame;
+	}
+
+	bool RendererProxy::discardRepeatedDraws(bool _discard)
+	{
+		std::lock_guard renderLock(m_mutexRender);
+		std::lock_guard lock(m_mutex);
+		auto& f = *m_canvasFrame;
+		// Only the draw-only operations recorded above may be elided. Resource creation,
+		// texture updates, layer passes, filters, shaders and queued work all force a draw.
+		if (!f.eligible || f.commands.size() != m_enqueuedFunctions.size() || !m_renderFunctions.empty())
+		{
+			f.invalidate();
+			return false;
+		}
+		const bool same = f.previousBounds == f.bounds && f.commands == f.previous;
+		if (!same)
+		{
+			f.invalidate();
+			f.previous.swap(f.commands);
+			f.previousBounds = f.bounds;
+		}
+		if (same && _discard)
+			m_enqueuedFunctions.clear();
+		return same;
+	}
+
 	void RendererProxy::finishFrame()
 	{
 		std::lock_guard lockR(m_mutexRender);
@@ -520,6 +577,7 @@ namespace juceRmlUi
 			m_layerHandles = {};
 		}
 
+		m_canvasFrame.reset();
 		m_renderer = _renderer;
 		m_canLayer.store(_config.canLayer, std::memory_order_relaxed);
 		m_canFilter.store(_config.canFilter, std::memory_order_relaxed);

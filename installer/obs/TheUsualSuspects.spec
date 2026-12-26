@@ -1,5 +1,5 @@
 Name:           TheUsualSuspects
-Version:        2.2.27
+Version:        2.2.32
 Release:        0
 Summary:        Emulations of classic virtual analog synthesizers
 License:        GPL-3.0-or-later
@@ -24,6 +24,15 @@ BuildRequires:  pkgconfig(xcursor)
 BuildRequires:  pkgconfig(xext)
 BuildRequires:  pkgconfig(xinerama)
 BuildRequires:  pkgconfig(xrandr)
+# the JACK headers for the standalones, JUCE loads libjack at run time. A named package:
+# pkgconfig(jack) has two providers on both (jack and pipewire). It has to be the real JACK
+# on Fedora too -- pipewire's devel package puts libjack.so under %%{_libdir}/pipewire-0.3/jack
+# and only its jack.pc points there, so a plain -ljack, which portaudio emits, does not resolve.
+%if 0%{?fedora}
+BuildRequires:  jack-audio-connection-kit-devel
+%else
+BuildRequires:  libjack-devel
+%endif
 
 # The DSP56300 JIT only has x86_64 and aarch64 backends.
 ExclusiveArch:  x86_64 aarch64
@@ -58,6 +67,13 @@ Summary:        Waldorf microQ emulation
 Vavra emulates the Waldorf microQ, as VST2, VST3, CLAP and LV2 plugins. It
 needs a firmware ROM image from the hardware, which is not included.
 
+%package -n theusualsuspects-goldfinger
+Summary:        Waldorf Q emulation
+
+%description -n theusualsuspects-goldfinger
+Goldfinger emulates the Waldorf Q, as VST2, VST3, CLAP and LV2 plugins. It
+needs a firmware ROM image from the hardware, which is not included.
+
 %package -n theusualsuspects-xenia
 Summary:        Waldorf Microwave II and XT emulation
 
@@ -81,6 +97,14 @@ Summary:        Roland JP-8000 emulation
 JE-8086 emulates the Roland JP-8000, as VST2, VST3, CLAP and LV2 plugins. It
 needs a firmware ROM image from the hardware, which is not included.
 
+%package -n theusualsuspects-bluegiant
+Summary:        Novation Supernova II and Nova II emulation
+
+%description -n theusualsuspects-bluegiant
+BlueGiant emulates the Novation Supernova II and Nova II, as VST2, VST3, CLAP
+and LV2 plugins. It needs a firmware ROM image from the hardware, which is not
+included.
+
 %package -n theusualsuspects-88emu
 Summary:        Roland Sound Canvas, MT-32 and CM emulation
 
@@ -90,6 +114,66 @@ sound generators, and the MT-32 and CM-32L family of LA synthesizers. Unlike
 the synths it is not a plugin: 88emuPlayer is an application that plays MIDI
 files and takes MIDI input, and 88EmuCli renders
 files to WAV offline. Both need ROM images from the hardware, which are not
+included.
+
+%package -n theusualsuspects-jade
+Summary:        Roland JD-990 emulation
+
+%description -n theusualsuspects-jade
+Jade emulates the Roland JD-990, as VST2, VST3, CLAP and LV2 plugins. It
+needs a firmware ROM image from the hardware, which is not included.
+
+%package -n theusualsuspects-soniqvx
+Summary:        Ensoniq VFX and SD-1 emulation
+
+%description -n theusualsuspects-soniqvx
+SoniqVX emulates the Ensoniq VFX, VFX-SD and SD-1, as VST2, VST3, CLAP and
+LV2 plugins. It needs firmware and wave ROM images from the hardware, which
+are not included.
+
+%package -n theusualsuspects-candyverb
+Summary:        Roland DEP-5 emulation
+
+%description -n theusualsuspects-candyverb
+CandyVerb emulates the Roland DEP-5, as VST2, VST3, CLAP and LV2 plugins. It
+needs a firmware ROM image from the hardware, which is not included.
+
+%package -n theusualsuspects-digispace
+Summary:        Roland RE-3 emulation
+
+%description -n theusualsuspects-digispace
+DigiSpace emulates the Roland RE-3, as VST2, VST3, CLAP and LV2 plugins. It
+needs a firmware ROM image from the hardware, which is not included.
+
+%package -n theusualsuspects-ol3s
+Summary:        Roland SE-70 emulation
+
+%description -n theusualsuspects-ol3s
+OL-3S emulates the Roland SE-70, as VST2, VST3, CLAP and LV2 plugins. It
+needs a firmware ROM image from the hardware, which is not included.
+
+%package -n theusualsuspects-triplexd330
+Summary:        Roland SDE-330 emulation
+
+%description -n theusualsuspects-triplexd330
+Triplex-D-330 emulates the Roland SDE-330, as VST2, VST3, CLAP and LV2
+plugins. It needs a firmware ROM image from the hardware, which is not
+included.
+
+%package -n theusualsuspects-triplexr330
+Summary:        Roland SRV-330 emulation
+
+%description -n theusualsuspects-triplexr330
+Triplex-R-330 emulates the Roland SRV-330, as VST2, VST3, CLAP and LV2
+plugins. It needs a firmware ROM image from the hardware, which is not
+included.
+
+%package -n theusualsuspects-triplexx330
+Summary:        Roland SDX-330 emulation
+
+%description -n theusualsuspects-triplexx330
+Triplex-X-330 emulates the Roland SDX-330, as VST2, VST3, CLAP and LV2
+plugins. It needs a firmware ROM image from the hardware, which is not
 included.
 
 %prep
@@ -166,6 +250,17 @@ find %{buildroot}%{_prefix}/lib -name '*.so' ! -perm -0100 -exec chmod 0755 {} +
 %{_prefix}/lib/clap/Vavra.clap
 %{_prefix}/lib/lv2/Vavra.lv2
 
+%files -n theusualsuspects-goldfinger
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/Goldfinger.so
+%{_prefix}/lib/vst3/Goldfinger.vst3
+%{_prefix}/lib/clap/Goldfinger.clap
+%{_prefix}/lib/lv2/Goldfinger.lv2
+
 %files -n theusualsuspects-xenia
 %license LICENSE.md
 %dir %{_prefix}/lib/vst
@@ -199,10 +294,108 @@ find %{buildroot}%{_prefix}/lib -name '*.so' ! -perm -0100 -exec chmod 0755 {} +
 %{_prefix}/lib/clap/JE8086.clap
 %{_prefix}/lib/lv2/JE8086.lv2
 
+%files -n theusualsuspects-bluegiant
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/BlueGiant.so
+%{_prefix}/lib/vst3/BlueGiant.vst3
+%{_prefix}/lib/clap/BlueGiant.clap
+%{_prefix}/lib/lv2/BlueGiant.lv2
+
 %files -n theusualsuspects-88emu
 %license LICENSE.md
-%doc doc/88emu_readme.md
+%doc doc/readme/88emuPlayer.md
 %{_bindir}/88emuPlayer
 %{_bindir}/88EmuCli
 
+%files -n theusualsuspects-jade
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/Jade.so
+%{_prefix}/lib/vst3/Jade.vst3
+%{_prefix}/lib/clap/Jade.clap
+%{_prefix}/lib/lv2/Jade.lv2
+
+%files -n theusualsuspects-soniqvx
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/SoniqVX.so
+%{_prefix}/lib/vst3/SoniqVX.vst3
+%{_prefix}/lib/clap/SoniqVX.clap
+%{_prefix}/lib/lv2/SoniqVX.lv2
+
+%files -n theusualsuspects-candyverb
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/CandyVerb.so
+%{_prefix}/lib/vst3/CandyVerb.vst3
+%{_prefix}/lib/clap/CandyVerb.clap
+%{_prefix}/lib/lv2/CandyVerb.lv2
+
+%files -n theusualsuspects-digispace
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/DigiSpace.so
+%{_prefix}/lib/vst3/DigiSpace.vst3
+%{_prefix}/lib/clap/DigiSpace.clap
+%{_prefix}/lib/lv2/DigiSpace.lv2
+
+%files -n theusualsuspects-ol3s
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/OL-3S.so
+%{_prefix}/lib/vst3/OL-3S.vst3
+%{_prefix}/lib/clap/OL-3S.clap
+%{_prefix}/lib/lv2/OL-3S.lv2
+
+%files -n theusualsuspects-triplexd330
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/Triplex-D-330.so
+%{_prefix}/lib/vst3/Triplex-D-330.vst3
+%{_prefix}/lib/clap/Triplex-D-330.clap
+%{_prefix}/lib/lv2/Triplex-D-330.lv2
+
+%files -n theusualsuspects-triplexr330
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/Triplex-R-330.so
+%{_prefix}/lib/vst3/Triplex-R-330.vst3
+%{_prefix}/lib/clap/Triplex-R-330.clap
+%{_prefix}/lib/lv2/Triplex-R-330.lv2
+
+%files -n theusualsuspects-triplexx330
+%license LICENSE.md
+%dir %{_prefix}/lib/vst
+%dir %{_prefix}/lib/vst3
+%dir %{_prefix}/lib/clap
+%dir %{_prefix}/lib/lv2
+%{_prefix}/lib/vst/Triplex-X-330.so
+%{_prefix}/lib/vst3/Triplex-X-330.vst3
+%{_prefix}/lib/clap/Triplex-X-330.clap
+%{_prefix}/lib/lv2/Triplex-X-330.lv2
 %changelog

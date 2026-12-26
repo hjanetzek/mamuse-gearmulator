@@ -1,5 +1,6 @@
 #include "patchmanager.h"
 
+#include <algorithm>
 #include <set>
 
 #include "uiInterface.h"
@@ -467,7 +468,6 @@ namespace pluginLib::patchManager
 	{
 		if(isLoading())
 			return;
-		return;
 		patchDB::Data data;
 		if(!requestPatchForPart(data, _part, 0))
 			return;
@@ -545,14 +545,22 @@ namespace pluginLib::patchManager
 				});
 			}
 
-			const auto currentPatch = results.front();
+			std::vector<patchDB::PatchKey> keys;
+			keys.reserve(results.size());
+			for (const auto& p : results)
+				keys.emplace_back(*p);
 
-			const auto key = patchDB::PatchKey(*currentPatch);
-
-			runOnUiThread([this, _part, key, handle]
+			runOnUiThread([this, _part, keys = std::move(keys), handle]
 			{
 				cancelSearch(handle);
-				setSelectedPatch(_part, key);
+
+				// the part plays the patch that is selected already, a ROM patch picked from the favourites or a copy
+				// of it in a user bank for example: keep it, and the list it was picked from. The device's dump of a
+				// patch does not always have the same hash as the stored one, the search also matches by content
+				if(m_state.isValid(_part) && std::find(keys.begin(), keys.end(), m_state.getPatch(_part)) != keys.end())
+					return;
+
+				setSelectedPatch(_part, keys.front());
 			});
 		});
 	}

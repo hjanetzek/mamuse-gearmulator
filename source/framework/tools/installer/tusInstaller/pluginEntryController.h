@@ -48,6 +48,10 @@ namespace pluginManager
 		void refreshInstalled();
 
 		void updateThumbnail();
+
+		// A ring around the picture: green for a ROM the plugin booted, red for none (BUG-10495). Part of
+		// what is on disk, so it is read again with it.
+		void updateRomState();
 		void setThumbnailFilename(std::string _filename);
 		const std::string& getThumbnailFilename() const { return m_thumbnailFilename; }
 
@@ -69,12 +73,16 @@ namespace pluginManager
 		// "is it ticked anywhere".
 		bool offersFormat(const std::string& _format) const;
 
-		// What has been ticked here, and whether the effect build goes along. A row is thrown away
-		// and built again whenever the catalog is read, so what the user chose has to be readable
+		// What has been ticked here, and which of the instrument and its effect build. A row is thrown
+		// away and built again whenever the catalog is read, so what the user chose has to be readable
 		// off it before it goes and settable on the one that takes its place.
+		//
+		// The two parts are each optional, but not both: unticking the one that is left does nothing.
 		std::vector<std::string> getSelectedFormats() const;
 		bool isFxSelected() const { return m_fxSelected; }
 		void setFxSelected(bool _selected);
+		bool isInstrSelected() const { return m_instrSelected; }
+		void setInstrSelected(bool _selected);
 
 		// How much this row would do, which is what the buttons above the list count up.
 		size_t countFor(const Bulk _what) const { return formatsFor(_what).size(); }
@@ -86,6 +94,10 @@ namespace pluginManager
 		// row adds to it and leaves the asking to whoever owns it - that is what makes a walk over six
 		// products one prompt instead of six.
 		void startBulk(Bulk _what, std::function<void()> _onDone, PluginInstaller::Pending _shared = {});
+
+		// From the start of a run until its last answer, a cancelled one included. The row must not go
+		// away before that: it is what the build being downloaded is reported to.
+		bool isInstalling() const { return m_installing; }
 
 		// What is on disk for every format of this row, read again and shown. For the end of a run
 		// whose copies were made somewhere else.
@@ -113,6 +125,7 @@ namespace pluginManager
 			Rml::Element* installedLabel = nullptr;
 			Rml::Element* versionLabel = nullptr;
 			Rml::Element* actionButton = nullptr;
+			Rml::Element* launchButton = nullptr;
 			std::vector<std::string> versionList;
 			size_t versionIndex = 0;
 
@@ -138,16 +151,23 @@ namespace pluginManager
 		bool wantsFx() const { return !m_fxProduct.empty() && m_fxSelected; }
 		bool hasFxBuild(const FormatRow& _row) const;
 
-		// Whether a column's install and upgrade take the effect build along: while the chip is
-		// ticked, and whenever it is installed - see includesFxBuild.
+		// Whether the instrument is: always, unless there is an effect build to have instead and its
+		// own chip is unticked (BUG-10562).
+		bool wantsInstr() const { return m_fxProduct.empty() || m_instrSelected; }
+
+		// Whether a column's install and upgrade take a part along: while its chip is ticked, and
+		// whenever it is installed - see includesBuild.
 		bool fxIncluded(const FormatRow& _row) const;
-		void updateFxToggle();
+		bool instrIncluded(const FormatRow& _row) const { return includesBuild(true, wantsInstr(), _row.installed); }
 
-		// What the button in a column offers, which is about the plugin and, while the FX chip is
-		// ticked, about its effect build as well.
-		InstallAction actionFor(const FormatRow& _row) const;
+		// The chips say whether any format of their part is on the disk, as a format chip does.
+		void updatePartToggles();
 
-		void setupFxToggle();
+		// What the button in a column offers, which is about the parts it includes. Nothing when it
+		// includes neither - see columnAction.
+		std::optional<InstallAction> actionFor(const FormatRow& _row) const;
+
+		void setupPartToggles();
 
 		void populate();
 		void addFormatRows();
@@ -171,6 +191,7 @@ namespace pluginManager
 		// One format on its own, which is what the button in its column does.
 		void onFormatAction(size_t _index);
 		void onFormatRemove(size_t _index);
+		void onFormatLaunch();
 
 		// Installs these formats one after the other, which is the same walk whether one button
 		// started it or the All column did. _skipUpToDate is what tells the two apart: a button
@@ -207,6 +228,7 @@ namespace pluginManager
 		// made in one go at the end. Four formats into a system folder is one prompt rather than four.
 		PluginInstaller::Pending m_elevated;
 		bool m_ownsElevated = true;				// false while a run over several rows is collecting them
+		bool m_installing = false;
 		std::vector<FormatRow> m_formats;
 
 		// The confirmation before removing a whole row is answered after this row may have been
@@ -223,10 +245,12 @@ namespace pluginManager
 		std::vector<Job> m_pending;
 
 		// The effect build of this plugin, if the archives hold one: "OsirusFX" next to "Osirus".
-		// Empty when there is none, and then the chip is not in the row at all.
+		// Empty when there is none, and then neither chip is in the row at all.
 		std::string m_fxProduct;
 		bool m_fxSelected = false;
+		bool m_instrSelected = true;
 		Rml::Element* m_fxToggle = nullptr;
+		Rml::Element* m_instrToggle = nullptr;
 
 		Rml::Element* m_thumbnailImg = nullptr;
 		Rml::Element* m_nameElem = nullptr;

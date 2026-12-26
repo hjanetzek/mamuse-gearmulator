@@ -33,8 +33,11 @@ namespace
 		"parameterdescriptions":
 		[
 			{"page":0, "index":0, "name":"Named", "min":0, "max":2, "toText":"names"},
+			{"page":0, "index":3, "name":"Numeric", "min":0, "max":7, "toText":""},
+			{"page":0, "index":4, "name":"Positive", "min":3, "max":7, "toText":""},
 			{"page":0, "index":1, "name":"Format", "min":-8, "max":8, "toText":{"format":"%+.1f dB", "scale":0.5}},
-			{"page":0, "index":2, "name":"Formatter", "min":0, "max":16383, "toText":{"formatter":"v", "centre":8192}}
+			{"page":0, "index":2, "name":"Formatter", "min":0, "max":16383, "toText":{"formatter":"v", "centre":8192}},
+			{"page":0, "index":5, "name":"Prefixed", "min":3, "max":100, "toText":{"format":"Q %.1f", "scale":0.1}}
 		],
 		"valuelists":
 		{
@@ -84,9 +87,26 @@ void testParameterDescriptions()
 	TEST_ASSERT(named.valueToText(1) == "Mid");
 	TEST_ASSERT(named.textToValue("High") == 2);
 
+	for (const auto* name : {"Numeric", "Positive"})
+	{
+		const auto& description = find(descs, name);
+		for (int v = description.range.getStart(); v <= description.range.getEnd(); ++v)
+		{
+			const auto text = description.valueList.valueToText(v);
+			TEST_ASSERT(text == std::to_string(v));
+			TEST_ASSERT(description.valueList.textToValue(text) == static_cast<uint32_t>(v));
+		}
+	}
+
 	const auto& format = find(descs, "Format").valueList;
 	TEST_ASSERT(format.valueToText(4 + 8) == "+2.0 dB");
 	TEST_ASSERT(format.textToValue("+2.0 dB") == 4 + 8);
+
+	// a format with text in front of the number, as the Triplex Mid Q has it: typed with or without that text
+	const auto& prefixed = find(descs, "Prefixed").valueList;
+	TEST_ASSERT(prefixed.valueToText(52) == "Q 5.2");
+	TEST_ASSERT(prefixed.textToValue("Q 5.2") == 52);
+	TEST_ASSERT(prefixed.textToValue("5.2") == 52);
 
 	// the formatter's texts and values, the index clamped to the range
 	const auto& formatter = find(descs, "Formatter");
@@ -148,6 +168,37 @@ void testParameterDescriptions()
 	TEST_ASSERT(plus.isValid());
 	TEST_ASSERT(find(plus, "Type").range.getEnd() == 2);
 	TEST_ASSERT(find(plus, "Type").valueList.valueToText(2) == "C");
+
+	// a value wider than a byte, 7 bits per byte, and a checksum that makes the sum zero (Yamaha)
+	constexpr auto packetJson = R"({
+		"parameterdescriptiondefaults":
+		{
+			"isPublic":true, "isBipolar":false, "isBool":false, "isDiscrete":false, "class":"", "step":0
+		},
+		"parameterdescriptions": [{"page":0, "index":0, "name":"Wide", "min":0, "max":16383, "toText":{"format":"%d"}}],
+		"valuelists": {},
+		"midipackets": {"dump": [
+			{"type":"byte", "value":"f0"},
+			{"type":"param", "name":"Wide", "shiftL":7, "mask":"3f80"},
+			{"type":"param", "name":"Wide", "mask":"7f"},
+			{"type":"checksum", "first":1, "last":2, "init":0, "negate":true},
+			{"type":"byte", "value":"f7"}
+		]}
+	})";
+	const pluginLib::ParameterDescriptions packetDescs(packetJson);
+	TEST_ASSERT(packetDescs.isValid());
+	const auto* packet = packetDescs.getMidiPacket("dump");
+	TEST_ASSERT(packet && packet->size() == 5);
+
+	pluginLib::MidiPacket::Sysex sysex;
+	TEST_ASSERT(packet->create(sysex, {}, {{{pluginLib::MidiPacket::AnyPart, "Wide"}, 6599}}));
+	TEST_ASSERT(sysex[1] == (6599 >> 7) && sysex[2] == (6599 & 0x7f));
+	TEST_ASSERT(((sysex[1] + sysex[2] + sysex[3]) & 0x7f) == 0);
+
+	pluginLib::MidiPacket::Data data;
+	pluginLib::MidiPacket::ParamValues values;
+	TEST_ASSERT(packet->parse(data, values, packetDescs, sysex, false));
+	TEST_ASSERT(values.size() == 1 && values.begin()->second == 6599);
 
 	// a formatter the plugin does not know is an error, which asserts in a debug build, not tested here
 

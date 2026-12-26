@@ -8,6 +8,7 @@
 #include "synthLib/frontPanelSysex.h"
 #include "synthLib/midiTypes.h"
 
+#include <set>
 #include <string>
 
 #include "parameterlinks.h"
@@ -89,6 +90,10 @@ namespace pluginLib
         // this is called by the plug-in on audio thread!
         void enqueueMidiMessages(const std::vector<synthLib::SMidiEvent>&);
 
+		// A preset changed the value of _param (Origin::PresetChange), message thread. Such a value reaches the host with
+		// onPresetParametersChanged() only, see Parameter::setValueFromSynth
+		void onPresetValueChanged(Parameter& _param);
+
 		void loadChunkData(baseLib::ChunkReader& _cr);
 		void saveChunkData(baseLib::BinaryStream& _s) const;
 
@@ -101,6 +106,10 @@ namespace pluginLib
 		}
 
 		virtual  std::vector<uint8_t> getPartsForMidiChannel(uint8_t _channel) { return {}; }
+
+		// A front panel LED for skins, 0 is off, 1 fully lit, linear. False if the device has no LED of that name.
+		// Any thread, skins read it while they render
+		virtual bool getLedBrightness(const std::string& _name, float& _brightness) const { return false; }
 
 		// Drops what the device sent that has not been parsed yet. After a state load, that describes the state
 		// before it and would overwrite the loaded one when it is parsed
@@ -136,6 +145,13 @@ namespace pluginLib
 			return it != m_softKnobs.end() ? it->second.get() : nullptr;
 		}
 
+		// False for a value that the emulated model does not have. It is still shown but cannot be picked from a menu, and
+		// a soft knob has no target with it
+		virtual bool isValueAvailable(const Parameter& _parameter, ParamValue _value) const { return true; }
+
+		// a soft knob in SoftKnob::Mode::Midi was moved. Message thread
+		virtual void sendSoftKnobMidi(const Parameter& _softKnob, ParamValue _value) const {}
+
 		Processor& getProcessor() const { return m_processor; }
 
 		// The device's front panel frames (synthLib::fp), decoded on the message thread. Only those the device sent
@@ -151,14 +167,16 @@ namespace pluginLib
 		void sendSysEx(const pluginLib::SysEx &) const;
 		bool sendSysEx(const std::string& _packetName) const;
 		bool sendSysEx(const std::string& _packetName, const std::map<pluginLib::MidiDataType, uint8_t>& _params) const;
-		void sendMidiEvent(const synthLib::SMidiEvent& _ev) const;
+		// every message to the device passes here, a product may follow it with its own
+		virtual void sendMidiEvent(const synthLib::SMidiEvent& _ev) const;
 		void sendMidiEvent(uint8_t _a, uint8_t _b, uint8_t _c, uint32_t _offset = 0, synthLib::MidiEventSource _source = synthLib::MidiEventSource::Editor) const;
 
 		bool combineParameterChange(uint8_t& _result, const std::string& _midiPacket, const Parameter& _parameter, ParamValue _value) const;
 
 		void applyPatchParameters(const MidiPacket::ParamValues& _params, uint8_t _part) const;
 
-		// Call after a preset changed parameter values with Origin::PresetChange, tells the host to read all parameters again
+		// Call after a preset changed parameter values with Origin::PresetChange, tells the host to read all parameters
+		// again. Does nothing if no value changed since the last call
 		void onPresetParametersChanged() const;
 
 		virtual bool isDerivedParameter(Parameter& _derived, Parameter& _base) const { return true; }
@@ -205,6 +223,17 @@ namespace pluginLib
 		NrpnDecoder m_nrpnDecoder;	// for the NRPN entries of the controller map, see parseControllerMessage
 
 		std::map<const Parameter*, std::unique_ptr<SoftKnob>> m_softKnobs;
+
+		// a preset changed a value since the last onPresetParametersChanged(). Without, the host is not asked to read the
+		// values again: Live marks a VST3 set as modified on that request, changed or not (EMU-279)
+		mutable bool m_presetValueChanged = false;
+
+		// AU only: Logic's control surfaces learn values from per-parameter notifications only, the request to read all
+		// values again does not reach them (BUG-10554). The parameters a preset changed get one each, a few at a time:
+		// some hosts hang on thousands of notifications in a row
+		void notifyHostOfPresetValues();
+		std::set<Parameter*> m_pendingHostNotifications;
+		juce::TimedCallback m_hostNotifier{[this] { notifyHostOfPresetValues(); }};
 
 		synthLib::FrontPanelTransport m_frontPanel;
 

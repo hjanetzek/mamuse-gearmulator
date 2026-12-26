@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 
+#include "../filetype.h"
 #include "datasource.h"
 #include "patch.h"
 #include "patchmodifications.h"
@@ -11,7 +13,9 @@
 
 #include "baseLib/hybridcontainer.h"
 #include "baseLib/binarystream.h"
+#include "baseLib/fileLock.h"
 #include "baseLib/filesystem.h"
+#include "baseLib/md5.h"
 
 #include "dsp56kBase/logging.h"
 
@@ -21,8 +25,12 @@ namespace pluginLib::patchDB
 {
 	constexpr const char* g_fileNameCache = "patchmanagerdb.cache";
 	constexpr const char* g_filenameJson  = "patchmanagerdb.json";
+	constexpr const char* g_filenameLock  = "patchmanagerdb.lock";
 
 	static constexpr bool g_cacheEnabled = true;
+
+	// how long an instance waits for another one to finish its saveJson()
+	static constexpr uint32_t g_lockTimeoutMs = 5000;
 
 	namespace
 	{
@@ -34,6 +42,157 @@ namespace pluginLib::patchDB
 			key.name = _ds.name;
 			key.bank = _ds.bank;
 			return {key, _ds.romName};
+		}
+
+		// The leaves of a json, see DB::FlatJson. Separators that json text never contains, it escapes control characters
+		constexpr char g_pathSeparator = '\x1f';
+		constexpr char g_elementMarker = '\x1e';
+
+		void flatten(std::map<std::string, std::string>& _flat, const juce::var& _var, const std::string& _path)
+		{
+			if (const auto* obj = _var.getDynamicObject())
+			{
+				for (const auto& p : obj->getProperties())
+					flatten(_flat, p.value, _path + g_pathSeparator + p.name.toString().toStdString());
+			}
+			else if (const auto* arr = _var.getArray())
+			{
+				for (const auto& e : *arr)
+					_flat[_path + g_pathSeparator + g_elementMarker + juce::JSON::toString(e, true).toStdString()];
+			}
+			else if (!_var.isVoid() && !_var.isUndefined())
+			{
+				_flat[_path] = juce::JSON::toString(_var, true).toStdString();
+			}
+		}
+
+		std::map<std::string, std::string> flattenJson(const juce::var& _json)
+		{
+			std::map<std::string, std::string> flat;
+			flatten(flat, _json, {});
+			// a new one with every write, see DB::saveJson()
+			flat.erase(std::string(1, g_pathSeparator) + "revision");
+			return flat;
+		}
+
+		juce::var unflattenJson(const std::map<std::string, std::string>& _flat)
+		{
+			juce::var root(new juce::DynamicObject());
+
+			for (const auto& [path, value] : _flat)
+			{
+				std::vector<std::string> parts;
+				for (size_t start = 1;;)
+				{
+					const auto end = path.find(g_pathSeparator, start);
+					parts.push_back(path.substr(start, end == std::string::npos ? std::string::npos : end - start));
+					if (end == std::string::npos)
+						break;
+					start = end + 1;
+				}
+
+				if (std::any_of(parts.begin(), parts.end(), [](const std::string& _p) { return _p.empty(); }))
+					continue;
+
+				const auto isElement = parts.back().front() == g_elementMarker;
+
+				if (isElement && parts.size() < 2)
+					continue;
+
+				auto* obj = root.getDynamicObject();
+
+				for (size_t i = 0; i < parts.size() - (isElement ? 2 : 1); ++i)
+				{
+					const juce::Identifier id{juce::String(parts[i])};
+					if (!obj->getProperty(id).getDynamicObject())
+						obj->setProperty(id, new juce::DynamicObject());
+					obj = obj->getProperty(id).getDynamicObject();
+				}
+
+				if (isElement)
+				{
+					const juce::Identifier id{juce::String(parts[parts.size() - 2])};
+					if (!obj->getProperty(id).isArray())
+						obj->setProperty(id, juce::Array<juce::var>());
+					obj->getProperty(id).getArray()->add(juce::JSON::fromString(parts.back().substr(1)));
+				}
+				else
+				{
+					obj->setProperty(juce::Identifier(juce::String(parts.back())), juce::JSON::fromString(value));
+				}
+			}
+
+			return root;
+		}
+
+		// what this instance changed since the base wins, everything else is what the file holds now
+		std::map<std::string, std::string> merge(const std::map<std::string, std::string>& _base, const std::map<std::string, std::string>& _ours, const std::map<std::string, std::string>& _theirs)
+		{
+			auto result = _theirs;
+
+			const auto take = [&](const std::string& _key)
+			{
+				const auto b = _base.find(_key);
+				const auto o = _ours.find(_key);
+				const auto inBase = b != _base.end();
+				const auto inOurs = o != _ours.end();
+
+				if (inBase == inOurs && (!inBase || b->second == o->second))
+					return;
+
+				if (inOurs)
+					result[_key] = o->second;
+				else
+					result.erase(_key);
+			};
+
+			for (const auto& [key, _] : _base)
+				take(key);
+			for (const auto& [key, _] : _ours)
+				take(key);
+
+			return result;
+		}
+
+		std::string toCanonicalString(const juce::var& _json)
+		{
+			std::string result;
+			for (const auto& [path, value] : flattenJson(_json))
+				result += path + '=' + value + '\n';
+			return result;
+		}
+
+		std::set<std::string> getElements(const juce::var& _array)
+		{
+			std::set<std::string> result;
+			if (const auto* a = _array.getArray())
+			{
+				for (const auto& e : *a)
+					result.insert(juce::JSON::toString(e, true).toStdString());
+			}
+			return result;
+		}
+
+		std::set<std::string> getPropertyNames(const juce::var& _a, const juce::var& _b)
+		{
+			std::set<std::string> result;
+			for (const auto* v : {&_a, &_b})
+			{
+				if (const auto* o = v->getDynamicObject())
+				{
+					for (const auto& p : o->getProperties())
+						result.insert(p.name.toString().toStdString());
+				}
+			}
+			return result;
+		}
+
+		// the json that a cache goes with, see DB::loadCache()
+		std::string getJsonStamp(const std::string& _jsonText)
+		{
+			if (_jsonText.empty())
+				return {};
+			return baseLib::MD5(reinterpret_cast<const uint8_t*>(_jsonText.data()), static_cast<uint32_t>(_jsonText.size())).toString();
 		}
 	}
 
@@ -62,6 +221,47 @@ namespace pluginLib::patchDB
 	DataSourceNodePtr DB::addDataSource(const DataSource& _ds, const DataSourceLoadedCallback& _callback)
 	{
 		return addDataSource(_ds, true, _callback);
+	}
+
+	// Snapshot complete hardware messages while the patches and their program numbers are stable.
+	DataList DB::getMidiMessages(const DataSourceNodePtr& _source) const
+	{
+		if (!_source)
+			return {};
+
+		std::shared_lock lock(m_patchesMutex);
+		std::vector<PatchPtr> sorted(_source->patches.begin(), _source->patches.end());
+		DataSource::sortByProgram(sorted);
+
+		DataList messages;
+		for (const auto& patch : sorted)
+		{
+			if (!appendMidiMessages(messages, patch))
+				return {};
+		}
+		return messages;
+	}
+
+	DataList DB::getMidiMessages(const PatchPtr& _patch) const
+	{
+		std::shared_lock lock(m_patchesMutex);
+		DataList messages;
+		if (!appendMidiMessages(messages, _patch))
+			return {};
+		return messages;
+	}
+
+	bool DB::appendMidiMessages(DataList& _messages, const PatchPtr& _patch) const
+	{
+		if (!_patch)
+			return false;
+		const auto data = applyModifications(_patch, FileType::Syx, ExportType::File);
+		const auto first = _messages.size();
+		synthLib::MidiToSysex::splitMultipleSysex(_messages, data);
+		size_t bytes = 0;
+		for (auto i = first; i < _messages.size(); ++i)
+			bytes += _messages[i].size();
+		return bytes && bytes == data.size();
 	}
 
 	bool DB::writePatchesToFile(const juce::File& _file, const std::vector<PatchPtr>& _patches)
@@ -144,84 +344,90 @@ namespace pluginLib::patchDB
 	{
 		runOnLoaderThread([this, _ds, _save]
 		{
-			std::unique_lock lockDs(m_dataSourcesMutex);
-
-			const auto it = m_dataSources.find(_ds);
-			if (it == m_dataSources.end())
-				return;
-
-			const auto ds = it->second;
-
-			// if a DS is removed that is of type Manual, and it has a parent, switch it to Autogenerated but don't remove it
-			if (ds->origin == DataSourceOrigin::Manual && ds->hasParent())
-			{
-				ds->origin = DataSourceOrigin::Autogenerated;
-
-				std::unique_lock lockUi(m_uiMutex);
-				m_dirty.dataSources = true;
-				return;
-			}
-
-			std::set<DataSourceNodePtr> removedDataSources{it->second};
-			std::vector<PatchPtr> removedPatches;
-
-			// remove all datasources that are a child of the one being removed
-			std::function<void(const DataSourceNodePtr&)> removeChildren = [&](const DataSourceNodePtr& _parent)
-			{
-				for (auto& child : _parent->getChildren())
-				{
-					const auto c = child.lock();
-
-					if (!c || c->origin == DataSourceOrigin::Manual)
-						continue;
-
-					removedDataSources.insert(c);
-					removeChildren(c);
-				}
-			};
-
-			removeChildren(ds);
-
-			for (const auto& removed : removedDataSources)
-			{
-				removedPatches.insert(removedPatches.end(), removed->patches.begin(), removed->patches.end());
-				m_dataSources.erase(*removed);
-
-				// the plugin registers a ROM bank again when its ROM is loaded again, it gets its MIDI bank back then
-				if (removed->type == SourceType::Rom && removed->midiBankNumber != g_invalidMidiBankNumber)
-					m_pendingMidiBankAssignments[midiBankKey(*removed)] = removed->midiBankNumber;
-			}
-
-			lockDs.unlock();
-
-			const auto patchesChanged = !removedPatches.empty();
-
-			removePatchesFromSearches(removedPatches);
-
-			{
-				std::unique_lock pl(m_patchesMutex);
-				preservePatchModifications(removedPatches);
-			}
-
-			{
-				std::unique_lock lockUi(m_uiMutex);
-
-				m_dirty.dataSources = true;
-				if (patchesChanged)
-					m_dirty.patches = true;
-			}
-
-			for (auto& removedDataSource : removedDataSources)
-			{
-				removedDataSource->setParent(nullptr);
-				removedDataSource->removeAllChildren();
-				removedDataSource->patches.clear();
-			}
-			removedDataSources.clear();
+			removeDataSourceNow(_ds);
 
 			if(_save)
 				saveJson();
 		});
+	}
+
+	void DB::removeDataSourceNow(const DataSource& _ds)
+	{
+		std::unique_lock lockDs(m_dataSourcesMutex);
+
+		const auto it = m_dataSources.find(_ds);
+		if (it == m_dataSources.end())
+			return;
+		m_cacheDirty = true;
+
+		const auto ds = it->second;
+
+		// if a DS is removed that is of type Manual, and it has a parent, switch it to Autogenerated but don't remove it
+		if (ds->origin == DataSourceOrigin::Manual && ds->hasParent())
+		{
+			ds->origin = DataSourceOrigin::Autogenerated;
+
+			std::unique_lock lockUi(m_uiMutex);
+			m_dirty.dataSources = true;
+			return;
+		}
+
+		std::set<DataSourceNodePtr> removedDataSources{it->second};
+		std::vector<PatchPtr> removedPatches;
+
+		// remove all datasources that are a child of the one being removed
+		std::function<void(const DataSourceNodePtr&)> removeChildren = [&](const DataSourceNodePtr& _parent)
+		{
+			for (auto& child : _parent->getChildren())
+			{
+				const auto c = child.lock();
+
+				if (!c || c->origin == DataSourceOrigin::Manual)
+					continue;
+
+				removedDataSources.insert(c);
+				removeChildren(c);
+			}
+		};
+
+		removeChildren(ds);
+
+		for (const auto& removed : removedDataSources)
+		{
+			removedPatches.insert(removedPatches.end(), removed->patches.begin(), removed->patches.end());
+			m_dataSources.erase(*removed);
+
+			// the plugin registers a ROM bank again when its ROM is loaded again, it gets its MIDI bank back then
+			if (removed->type == SourceType::Rom && removed->midiBankNumber != g_invalidMidiBankNumber)
+				m_pendingMidiBankAssignments[midiBankKey(*removed)] = removed->midiBankNumber;
+		}
+
+		lockDs.unlock();
+
+		const auto patchesChanged = !removedPatches.empty();
+
+		removePatchesFromSearches(removedPatches);
+
+		{
+			std::unique_lock pl(m_patchesMutex);
+			preservePatchModifications(removedPatches);
+			for (const auto& source : removedDataSources)
+				source->patches.clear();
+		}
+
+		{
+			std::unique_lock lockUi(m_uiMutex);
+
+			m_dirty.dataSources = true;
+			if (patchesChanged)
+				m_dirty.patches = true;
+		}
+
+		for (auto& removedDataSource : removedDataSources)
+		{
+			removedDataSource->setParent(nullptr);
+			removedDataSource->removeAllChildren();
+		}
 	}
 
 	void DB::refreshDataSource(const DataSourceNodePtr& _ds)
@@ -315,6 +521,9 @@ namespace pluginLib::patchDB
 
 	bool DB::setDataSourceMidiBankNumber(const DataSourceNodePtr& _ds, const uint32_t _midiBankNumber)
 	{
+		if (_midiBankNumber >= g_midiBankNumberCount)
+			return false;
+
 		{
 			std::unique_lock lock(m_dataSourcesMutex);
 
@@ -473,6 +682,41 @@ namespace pluginLib::patchDB
 			m_loading = false;
 			onLoadFinished();
 		}
+
+		pollFiles();
+	}
+
+	void DB::pollFiles()
+	{
+		// Other instances of the plugin write the same files, and each write changes the global json. A look at its
+		// time and size once a second finds the writes of the others, saveJson() takes over what they changed. Not
+		// while loading: the json is not loaded yet
+		if(isLoading())
+			return;
+
+		const auto now = juce::Time::getMillisecondCounter();
+		if(now - m_lastPollMs < 1000)
+			return;
+		m_lastPollMs = now;
+
+		const auto file = getJsonFile();
+		const auto time = file.getLastModificationTime().toMilliseconds();
+		const auto size = file.getSize();
+
+		if(time == m_polledJsonTime && size == m_polledJsonSize)
+			return;
+
+		m_polledJsonTime = time;
+		m_polledJsonSize = size;
+
+		if(m_syncQueued.exchange(true))
+			return;
+
+		runOnLoaderThread([this]
+		{
+			m_syncQueued = false;
+			saveJson();
+		});
 	}
 
 	uint32_t DB::search(SearchRequest&& _request, SearchCallback&& _callback)
@@ -560,6 +804,7 @@ namespace pluginLib::patchDB
 					return;
 			}
 
+			std::unique_lock lock(m_patchesMutex);
 			// filter out all patches that are already part of _ds
 			std::vector<PatchPtr> patchesToAdd;
 			patchesToAdd.reserve(_patches.size());
@@ -594,9 +839,9 @@ namespace pluginLib::patchDB
 				newPatches.push_back(newPatch);
 			}
 
-			addPatches(newPatches);
-
-			createConsecutiveProgramNumbers(_ds);
+			indexPatches(newPatches);
+			_ds->createConsecutiveProgramNumbers();
+			lock.unlock();
 
 			if(_successCallback)
 			{
@@ -920,11 +1165,37 @@ namespace pluginLib::patchDB
 
 	void DB::startLoaderThread(const juce::File& _migrateFromDir/* = {}*/)
 	{
+		m_romDataVersion = getRomDataVersion();
+
 		// queued before the start: jobs queued earlier must not all be done before this one is queued, uiProcess()
 		// would take that for the end of the load
 		runOnLoaderThread([this, _migrateFromDir]
 		{
-			if(!g_cacheEnabled || !loadCache())
+			if(g_cacheEnabled && loadCache())
+			{
+				// the cache matches the files, see loadCache(): they hold what this instance has, the base of saveJson()
+				std::vector<DataSourceNodePtr> dataSources;
+				getDataSources(dataSources);
+
+				for (const auto& ds : dataSources)
+				{
+					if(ds->type == SourceType::LocalStorage)
+					{
+						std::vector<PatchPtr> patches;
+						{
+							std::shared_lock lock(m_patchesMutex);
+							patches.assign(ds->patches.begin(), ds->patches.end());
+						}
+						DataSource::sortByProgram(patches);
+						m_userBankBases[getLocalStorageFile(*ds).getFullPathName().toStdString()] = getUserBankEntries(patches);
+					}
+					else if(ds->type == SourceType::File && !ds->patches.empty())
+					{
+						m_fileJsonBases[getJsonFile(*ds).getFullPathName().toStdString()] = flattenJson(createJson(ds));
+					}
+				}
+			}
+			else
 			{
 				if(!loadJson())
 				{
@@ -1087,37 +1358,119 @@ namespace pluginLib::patchDB
 		if (ds->origin == DataSourceOrigin::Manual)
 			addDsToList();
 
+		const auto patches = createPatches(ds);
+
+		if (!patches.empty())
+		{
+			addDsToList();
+			loadPatchModifications(ds, patches);
+
+			// what this instance read, the base of saveJson()
+			if(ds->type == SourceType::LocalStorage)
+				m_userBankBases[getLocalStorageFile(*ds).getFullPathName().toStdString()] = getUserBankEntries(patches);
+
+			std::unique_lock lock(m_patchesMutex);
+			ds->patches.insert(patches.begin(), patches.end());
+			indexPatches(patches);
+			// A source that had to be loaded is not in the cache yet (or was
+			// dropped from it): the cache needs rewriting at shutdown.
+			m_cacheDirty = true;
+		}
+	}
+
+	std::vector<PatchPtr> DB::createPatches(const DataSourceNodePtr& _ds)
+	{
 		DataList data;
 
-		if(loadData(data, ds) && !data.empty())
+		if(!loadData(data, _ds) || data.empty())
+			return {};
+
+		std::vector<PatchPtr> patches;
+		patches.reserve(data.size());
+
+		const std::string defaultName = data.size() == 1 ? baseLib::filesystem::stripExtension(baseLib::filesystem::getFilenameWithoutPath(_ds->name)) : "";
+
+		for (uint32_t p = 0; p < data.size(); ++p)
 		{
-			std::vector<PatchPtr> patches;
-			patches.reserve(data.size());
-
-			const std::string defaultName = data.size() == 1 ? baseLib::filesystem::stripExtension(baseLib::filesystem::getFilenameWithoutPath(ds->name)) : "";
-
-			for (uint32_t p = 0; p < data.size(); ++p)
+			if (const auto patch = createPatch(std::move(data[p]), defaultName))
 			{
-				if (const auto patch = createPatch(std::move(data[p]), defaultName))
-				{
-					patch->source = ds->weak_from_this();
+				patch->source = _ds->weak_from_this();
 
-					if(isValid(patch))
-					{
-						patch->program = p;
-						patches.push_back(patch);
-						ds->patches.insert(patch);
-					}
+				if(isValid(patch))
+				{
+					patch->program = p;
+					patches.push_back(patch);
 				}
 			}
+		}
 
-			if (!patches.empty())
+		return patches;
+	}
+
+	std::vector<PatchPtr> DB::readPatches(const DataSourceNodePtr& _ds)
+	{
+		auto patches = createPatches(_ds);
+
+		std::map<PatchKey, PatchModificationsPtr> patchModifications;
+		juce::var json;
+
+		if(patches.empty() || !readPatchModifications(patchModifications, json, _ds))
+			return patches;
+
+		for (const auto& patch : patches)
+		{
+			const auto it = findModifications(patchModifications, *patch);
+			if(it == patchModifications.end())
+				continue;
+			assign(patch, it->second);
+			patchModifications.erase(it);
+		}
+
+		return patches;
+	}
+
+	void DB::replacePatches(const DataSourceNodePtr& _ds, const std::vector<PatchPtr>& _patches)
+	{
+		std::vector<PatchPtr> removed;
+
+		{
+			std::unique_lock lock(m_patchesMutex);
+			removed.assign(_ds->patches.begin(), _ds->patches.end());
+			_ds->patches.clear();
+			_ds->patches.insert(_patches.begin(), _patches.end());
+			indexPatches(_patches);
+		}
+
+		removePatchesFromSearches(removed);
+
+		std::unique_lock lockUi(m_uiMutex);
+		m_dirty.patches = true;
+	}
+
+	void DB::markSearchesDirty(const std::vector<PatchPtr>& _patches)
+	{
+		// a patch that changed but still matches does not change the results, the list that shows it needs to know
+		std::set<SearchHandle> searches;
+		{
+			std::shared_lock lockSearches(m_searchesMutex);
+
+			for (const auto& [handle, search] : m_searches)
 			{
-				addDsToList();
-				loadPatchModifications(ds, patches);
-				addPatches(patches);
+				std::shared_lock lockResults(search->resultsMutex);
+
+				for (const auto& patch : _patches)
+				{
+					if(search->results.find(patch) == search->results.end())
+						continue;
+					searches.insert(handle);
+					break;
+				}
 			}
 		}
+
+		std::unique_lock lockUi(m_uiMutex);
+		m_dirty.patches = true;
+		m_dirty.searches.insert(searches.begin(), searches.end());
 	}
 
 	std::map<PatchKey, PatchModificationsPtr>::iterator DB::findModifications(
@@ -1133,13 +1486,8 @@ namespace pluginLib::patchDB
 		return _modifications.find(key);
 	}
 
-	bool DB::addPatches(const std::vector<PatchPtr>& _patches)
+	void DB::indexPatches(const std::vector<PatchPtr>& _patches)
 	{
-		if (_patches.empty())
-			return false;
-
-		std::unique_lock lock(m_patchesMutex);
-
 		for (const auto& patch : _patches)
 		{
 			// find modification and apply it to the patch
@@ -1165,8 +1513,6 @@ namespace pluginLib::patchDB
 
 		// add to ongoing searches
 		updateSearches(_patches);
-
-		return true;
 	}
 
 	bool DB::removePatch(const PatchPtr& _patch)
@@ -1259,14 +1605,8 @@ namespace pluginLib::patchDB
 			{
 				for (const auto& patch : ds->patches)
 				{
-					if(patch->hash == reqPatch->hash)
+					if(matchesPatchContent(reqPatch, patch))
 						results.insert(patch);
-					else if(patch->sysex.size() == reqPatch->sysex.size() && patch->getName() == reqPatch->getName())
-					{
-						// if patches are not 100% identical, they might still be the same patch as unknown/unused data in dumps might have different values
-						if(equals(patch, reqPatch))
-							results.insert(patch);
-					}
 				}
 			}
 
@@ -1354,6 +1694,15 @@ namespace pluginLib::patchDB
 		return true;
 	}
 
+	bool DB::matchesPatchContent(const PatchPtr& _requestPatch, const PatchPtr& _patch) const
+	{
+		if(_patch->hash == _requestPatch->hash)
+			return true;
+
+		// if patches are not 100% identical, they might still be the same patch as unknown/unused data in dumps might have different values
+		return _patch->sysex.size() == _requestPatch->sysex.size() && _patch->getName() == _requestPatch->getName() && equals(_patch, _requestPatch);
+	}
+
 	void DB::updateSearches(const std::vector<PatchPtr>& _patches)
 	{
 		std::shared_lock lockSearches(m_searchesMutex);
@@ -1369,7 +1718,9 @@ namespace pluginLib::patchDB
 
 			for (const auto& patch : _patches)
 			{
-				const auto match = search->request.match(*patch);
+				// a search by content matches by content here too, SearchRequest::match() does not look at it
+				const auto& reqPatch = search->request.patch;
+				const auto match = reqPatch ? matchesPatchContent(reqPatch, patch) : search->request.match(*patch);
 
 				bool countChanged;
 
@@ -1461,12 +1812,6 @@ namespace pluginLib::patchDB
 			preservePatchModifications(patch);
 	}
 
-	bool DB::createConsecutiveProgramNumbers(const DataSourceNodePtr& _ds) const
-	{
-		std::unique_lock lockPatches(m_patchesMutex);
-		return _ds->createConsecutiveProgramNumbers();
-	}
-
 	Color DB::getTagColorInternal(const TagType _type, const Tag& _tag) const
 	{
 		const auto itType = m_tagColors.find(_type);
@@ -1484,13 +1829,22 @@ namespace pluginLib::patchDB
 
 		const auto jsonFile = getJsonFile();
 
-		if(!jsonFile.existsAsFile())
-			return false;
+		{
+			// not while another instance writes it, see saveJson()
+			const baseLib::FileLock lock(getLockFile().getFullPathName().toStdString(), g_lockTimeoutMs);
 
-		const auto json = juce::JSON::parse(jsonFile);
-		const auto* datasources = json["datasources"].getArray();
+			if(!jsonFile.existsAsFile())
+				return false;
 
-		if(datasources)
+			m_jsonText = jsonFile.loadFileAsString().toStdString();
+		}
+
+		const auto json = juce::JSON::parse(juce::String(m_jsonText));
+
+		// what this instance read, the base of saveJson()
+		m_jsonBase = flattenJson(json);
+
+		if(const auto* datasources = json["datasources"].getArray())
 		{
 			for(int i=0; i<datasources->size(); ++i)
 			{
@@ -1504,7 +1858,18 @@ namespace pluginLib::patchDB
 
 				if (ds.type != SourceType::Invalid && !ds.name.empty())
 				{
-					addDataSource(ds, false);
+					// listed in the json until it is loaded, a saveJson() that runs first would take it for one that this
+					// instance removed
+					m_queuedDataSources.insert(ds);
+
+					runOnLoaderThread([this, ds]
+					{
+						// another instance removed it meanwhile, see applyJson()
+						if(!m_queuedDataSources.erase(ds))
+							return;
+
+						addDataSource(std::make_shared<DataSourceNode>(ds));
+					});
 				}
 				else
 				{
@@ -1598,6 +1963,11 @@ namespace pluginLib::patchDB
 
 				const auto midiBankNumber = static_cast<uint32_t>(static_cast<int>(var["midiBankNumber"]));
 
+				// out of reach of a bank select, such as the bank index that the ROM Arrangements of the Virus had as
+				// their MIDI bank number up to 2.2.27
+				if(midiBankNumber >= g_midiBankNumberCount)
+					continue;
+
 				// try to apply immediately if datasource already exists
 				const auto it = m_dataSources.find(key);
 				if(it != m_dataSources.end() && (rom.empty() || rom == it->second->romName))
@@ -1615,19 +1985,15 @@ namespace pluginLib::patchDB
 		if(_patches.empty())
 			return true;
 
-		const auto file = getJsonFile(*_ds);
-		if(file.getFileName().isEmpty())
-			return false;
-
-		if(!file.exists())
-			return true;
-
-		const auto json = juce::JSON::parse(file);
-
 		std::map<PatchKey, PatchModificationsPtr> patchModifications;
+		juce::var json;
 
-		if(!loadPatchModifications(patchModifications, json, _ds))
+		if(!readPatchModifications(patchModifications, json, _ds))
 			return false;
+
+		// what this instance read, the base of saveJson()
+		if(_ds->type == SourceType::File)
+			m_fileJsonBases[getJsonFile(*_ds).getFullPathName().toStdString()] = flattenJson(json);
 
 		// apply modifications to patches
 		for (const auto& patch : _patches)
@@ -1651,6 +2017,20 @@ namespace pluginLib::patchDB
 		}
 
 		return true;
+	}
+
+	bool DB::readPatchModifications(std::map<PatchKey, PatchModificationsPtr>& _patchModifications, juce::var& _json, const DataSourceNodePtr& _ds) const
+	{
+		const auto file = getJsonFile(*_ds);
+		if(file.getFileName().isEmpty())
+			return false;
+
+		if(!file.exists())
+			return true;
+
+		_json = juce::JSON::parse(file);
+
+		return loadPatchModifications(_patchModifications, _json, _ds);
 	}
 
 	bool DB::loadPatchModifications(std::map<PatchKey, PatchModificationsPtr>& _patchModifications, const juce::var& _parentNode, const DataSourceNodePtr& _dataSource/* = nullptr*/)
@@ -1703,145 +2083,675 @@ namespace pluginLib::patchDB
 
 	bool DB::saveJson()
 	{
+		// Other instances of the plugin save their changes to the same files. Each one merges what the others wrote
+		// since it last read or wrote the files with what it changed itself, and takes over what they changed, the lock
+		// keeps their reads and writes apart. One that hangs (stopped in a debugger) must not hang this one: after the
+		// timeout it goes on unlocked, as before the lock existed (BUG-10626)
+		const baseLib::FileLock lock(getLockFile().getFullPathName().toStdString(), g_lockTimeoutMs);
+
+		m_settingsDir.createDirectory();
+
+		// Each write gives the global json a new revision, it tells whether another instance wrote any of the files. A
+		// file that is missing or that cannot be read is no change of another instance, it does not mean that another
+		// one removed everything
+		const auto jsonFile = getJsonFile();
+		const auto theirsText = jsonFile.existsAsFile() ? jsonFile.loadFileAsString().toStdString() : std::string();
+
+		juce::var theirsJson;
+		const auto readable = !theirsText.empty() && juce::JSON::parse(juce::String(theirsText), theirsJson).wasOk() && theirsJson.isObject();
+		const auto othersWrote = readable && theirsText != m_jsonText;
+
+		bool wrote = false;
+		std::set<DataSourceNodePtr> modificationsInGlobalJson;
+
+		std::vector<DataSourceNodePtr> dataSources;
+		getDataSources(dataSources);
+
+		for (const auto& ds : dataSources)
+		{
+			if(ds->type == SourceType::LocalStorage)
+				syncUserBank(ds, othersWrote, wrote);
+			else if(ds->type == SourceType::File)
+				syncFileJson(ds, othersWrote, wrote, modificationsInGlobalJson);
+		}
+
+		const auto ours = flattenJson(createJson(modificationsInGlobalJson));
+		const auto theirs = othersWrote ? flattenJson(theirsJson) : m_jsonBase;
+		const auto merged = othersWrote ? merge(m_jsonBase, ours, theirs) : ours;
+
+		if(merged != ours)
+			applyJson(unflattenJson(ours), unflattenJson(merged));
+
+		if(wrote || merged != theirs || !readable)
+		{
+			auto json = unflattenJson(merged);
+			json.getDynamicObject()->setProperty("revision", juce::Random::getSystemRandom().nextInt64());
+
+			if(!saveJson(jsonFile, json.getDynamicObject()))
+				return false;
+
+			// as written, with the line ends of the platform
+			m_jsonText = jsonFile.loadFileAsString().toStdString();
+
+			// a cache goes with the files it was saved with, see loadCache()
+			deleteFile(getCacheFile());
+		}
+		else
+		{
+			m_jsonText = theirsText;
+		}
+
+		m_jsonBase = merged;
 		m_cacheDirty = true;
 
-		const auto cacheFile = getCacheFile();
-		const auto jsonFile = getJsonFile();
+		return true;
+	}
 
-		jsonFile.createDirectory();
-
-		deleteFile(cacheFile);
-
+	juce::var DB::createJson(const std::set<DataSourceNodePtr>& _modificationsInGlobalJson)
+	{
 		auto* json = new juce::DynamicObject();
+		const juce::var result(json);
+
+		std::shared_lock lockDs(m_dataSourcesMutex);
+		std::shared_lock lockP(m_patchesMutex);
+
+		auto patchModifications = m_patchModifications;
+
+		juce::Array<juce::var> dss;
+
+		for (const auto& it : m_dataSources)
+		{
+			const auto& dataSource = it.second;
+
+			// a file and a user bank have a json of their own for them, see syncFileJson() and syncUserBank()
+			const auto ownJson = (dataSource->type == SourceType::File || dataSource->type == SourceType::LocalStorage) &&
+				_modificationsInGlobalJson.find(dataSource) == _modificationsInGlobalJson.end();
+
+			if(!ownJson)
+			{
+				for (const auto& patch : dataSource->patches)
+				{
+					if(!patch->modifications || patch->modifications->empty())
+						continue;
+
+					patchModifications.insert({PatchKey(*patch), patch->modifications});
+				}
+			}
+
+			if (dataSource->origin != DataSourceOrigin::Manual)
+				continue;
+
+			if (dataSource->type == SourceType::Rom)
+				continue;
+
+			auto* o = new juce::DynamicObject();
+
+			o->setProperty("type", juce::String(toString(dataSource->type)));
+			o->setProperty("name", juce::String(dataSource->name));
+
+			dss.add(o);
+		}
+
+		// not loaded yet, see loadJson()
+		for (const auto& ds : m_queuedDataSources)
+		{
+			auto* o = new juce::DynamicObject();
+
+			o->setProperty("type", juce::String(toString(ds.type)));
+			o->setProperty("name", juce::String(ds.name));
+
+			dss.add(o);
+		}
+
+		json->setProperty("datasources", dss);
+
+		// save MIDI bank assignments for all datasources (including ROM), and those still waiting for their
+		// datasource, such as the ROM banks of a ROM that is not loaded right now
+		juce::Array<juce::var> bankAssignments;
+
+		const auto addBankAssignment = [&bankAssignments](const DataSource& _ds, const std::string& _rom, const uint32_t _midiBankNumber)
+		{
+			auto* o = new juce::DynamicObject();
+			o->setProperty("type", juce::String(toString(_ds.type)));
+			o->setProperty("name", juce::String(_ds.name));
+			o->setProperty("bank", static_cast<int>(_ds.bank));
+			if (!_rom.empty())
+				o->setProperty("rom", juce::String(_rom));
+			o->setProperty("midiBankNumber", static_cast<int>(_midiBankNumber));
+			bankAssignments.add(o);
+		};
+
+		for (const auto& it : m_dataSources)
+		{
+			const auto& dataSource = it.second;
+			if (dataSource->midiBankNumber != g_invalidMidiBankNumber)
+				addBankAssignment(*dataSource, dataSource->romName, dataSource->midiBankNumber);
+		}
+
+		for (const auto& [key, midiBankNumber] : m_pendingMidiBankAssignments)
+			addBankAssignment(key.first, key.second, midiBankNumber);
+
+		json->setProperty("midiBankAssignments", bankAssignments);
+
+		auto* tagTypes = new juce::DynamicObject();
+
+		for (const auto& it : m_tags)
+		{
+			const auto type = it.first;
+			const auto& tags = it.second;
+
+			if(tags.empty())
+				continue;
+
+			juce::Array<juce::var> tagsArray;
+			for (const auto& tag : tags)
+				tagsArray.add(juce::String(tag));
+
+			tagTypes->setProperty(juce::String(toString(type)), tagsArray);
+		}
+
+		json->setProperty("tags", tagTypes);
+
+		auto* tagColors = new juce::DynamicObject();
+
+		for (const auto& it : m_tagColors)
+		{
+			const auto type = it.first;
+			const auto& tags = it.second;
+
+			if(tags.empty())
+				continue;
+
+			auto* colors = new juce::DynamicObject();
+			for (const auto& [tag, col] : tags)
+				colors->setProperty(juce::String(tag), static_cast<juce::int64>(col));
+
+			tagColors->setProperty(juce::String(toString(type)), colors);
+		}
+
+		json->setProperty("tagColors", tagColors);
+
+		auto* patchMods = new juce::DynamicObject();
+
+		for (const auto& it : patchModifications)
+		{
+			const auto& key = it.first;
+			const auto& mods = it.second;
+
+			if (mods->empty())
+				continue;
+
+			auto* obj = mods->serialize();
+
+			patchMods->setProperty(juce::String(key.toString()), obj);
+		}
+
+		json->setProperty("patches", patchMods);
+
+		return result;
+	}
+
+	juce::var DB::createJson(const DataSourceNodePtr& _ds)
+	{
+		const juce::var result(new juce::DynamicObject());
+		const juce::var patchMods(new juce::DynamicObject());
+
+		std::shared_lock lock(m_patchesMutex);
+
+		for (const auto& patch : _ds->patches)
+		{
+			const auto mods = patch->modifications;
+
+			if(!mods || mods->empty())
+				continue;
+
+			patchMods.getDynamicObject()->setProperty(juce::String(PatchKey(*patch).toString(false)), mods->serialize());
+		}
+
+		if(!patchMods.getDynamicObject()->getProperties().isEmpty())
+			result.getDynamicObject()->setProperty("patches", patchMods);
+
+		return result;
+	}
+
+	void DB::applyJson(const juce::var& _ours, const juce::var& _merged)
+	{
+		const auto toDataSource = [](const std::string& _element)
+		{
+			const auto var = juce::JSON::fromString(_element);
+			DataSource ds;
+			ds.type = toSourceType(var["type"].toString().toStdString());
+			ds.name = var["name"].toString().toStdString();
+			ds.origin = DataSourceOrigin::Manual;
+			return ds;
+		};
+
+		// data sources first, the patches of one that is added here get their modifications below
+		{
+			const auto ours = getElements(_ours["datasources"]);
+			const auto merged = getElements(_merged["datasources"]);
+
+			for (const auto& e : ours)
+			{
+				if(merged.find(e) != merged.end())
+					continue;
+
+				const auto ds = toDataSource(e);
+				m_queuedDataSources.erase(ds);
+				removeDataSourceNow(ds);
+			}
+
+			for (const auto& e : merged)
+			{
+				if(ours.find(e) != ours.end())
+					continue;
+
+				const auto ds = toDataSource(e);
+
+				if(ds.type != SourceType::Invalid && !ds.name.empty())
+					addDataSource(std::make_shared<DataSourceNode>(ds));
+			}
+		}
+
+		{
+			std::unique_lock lock(m_patchesMutex);
+
+			const auto& oursTags = _ours["tags"];
+			const auto& mergedTags = _merged["tags"];
+
+			for (const auto& name : getPropertyNames(oursTags, mergedTags))
+			{
+				const auto type = toTagType(name);
+				const juce::Identifier id{juce::String(name)};
+
+				const auto ours = getElements(oursTags[id]);
+				const auto merged = getElements(mergedTags[id]);
+
+				for (const auto& e : ours)
+				{
+					if(merged.find(e) == merged.end())
+						internalRemoveTag(type, juce::JSON::fromString(e).toString().toStdString());
+				}
+
+				for (const auto& e : merged)
+				{
+					if(ours.find(e) == ours.end())
+						internalAddTag(type, juce::JSON::fromString(e).toString().toStdString());
+				}
+			}
+
+			const auto& oursColors = _ours["tagColors"];
+			const auto& mergedColors = _merged["tagColors"];
+
+			for (const auto& name : getPropertyNames(oursColors, mergedColors))
+			{
+				const juce::Identifier id{juce::String(name)};
+
+				const auto& ours = oursColors[id];
+				const auto& merged = mergedColors[id];
+
+				if(juce::JSON::toString(ours, true) == juce::JSON::toString(merged, true))
+					continue;
+
+				const auto type = toTagType(name);
+				auto& colors = m_tagColors[type];
+
+				for (const auto& tag : getPropertyNames(ours, merged))
+				{
+					const auto col = static_cast<juce::int64>(merged[juce::Identifier(juce::String(tag))]);
+
+					if(col != g_invalidColor && col >= std::numeric_limits<Color>::min() && col <= std::numeric_limits<Color>::max())
+						colors[tag] = static_cast<Color>(col);
+					else
+						colors.erase(tag);
+				}
+
+				std::unique_lock lockUi(m_uiMutex);
+				m_dirty.tags.insert(type);
+			}
+		}
+
+		applyPatchModifications(_ours["patches"], _merged["patches"], nullptr);
+
+		const auto ours = getElements(_ours["midiBankAssignments"]);
+		const auto merged = getElements(_merged["midiBankAssignments"]);
+
+		if(ours == merged)
+			return;
+
+		std::unique_lock lockDs(m_dataSourcesMutex);
+
+		const auto parse = [](const std::string& _element, MidiBankKey& _key, uint32_t& _midiBankNumber)
+		{
+			const auto var = juce::JSON::fromString(_element);
+			DataSource key;
+			key.type = toSourceType(var["type"].toString().toStdString());
+			key.name = var["name"].toString().toStdString();
+			key.bank = static_cast<uint32_t>(static_cast<int>(var["bank"]));
+			_key = {key, var["rom"].toString().toStdString()};
+			_midiBankNumber = static_cast<uint32_t>(static_cast<int>(var["midiBankNumber"]));
+		};
+
+		// the data source an assignment is for, if it is there, see loadJson()
+		const auto find = [this](const MidiBankKey& _key) -> DataSourceNodePtr
+		{
+			const auto it = m_dataSources.find(_key.first);
+			if(it == m_dataSources.end() || (!_key.second.empty() && _key.second != it->second->romName))
+				return {};
+			return it->second;
+		};
+
+		for (const auto& e : ours)
+		{
+			if(merged.find(e) != merged.end())
+				continue;
+
+			MidiBankKey key;
+			uint32_t midiBankNumber;
+			parse(e, key, midiBankNumber);
+
+			if(const auto ds = find(key))
+			{
+				if(ds->midiBankNumber == midiBankNumber)
+					ds->midiBankNumber = g_invalidMidiBankNumber;
+			}
+			else
+			{
+				const auto it = m_pendingMidiBankAssignments.find(key);
+				if(it != m_pendingMidiBankAssignments.end() && it->second == midiBankNumber)
+					m_pendingMidiBankAssignments.erase(it);
+			}
+		}
+
+		for (const auto& e : merged)
+		{
+			if(ours.find(e) != ours.end())
+				continue;
+
+			MidiBankKey key;
+			uint32_t midiBankNumber;
+			parse(e, key, midiBankNumber);
+
+			if(midiBankNumber >= g_midiBankNumberCount)
+				continue;
+
+			if(const auto ds = find(key))
+				ds->midiBankNumber = midiBankNumber;
+			else
+				m_pendingMidiBankAssignments[key] = midiBankNumber;
+		}
+
+		std::unique_lock lockUi(m_uiMutex);
+		m_dirty.dataSources = true;
+	}
+
+	void DB::applyPatchModifications(const juce::var& _ours, const juce::var& _merged, const DataSourceNodePtr& _ds)
+	{
+		std::vector<PatchPtr> changed;
 
 		{
 			std::shared_lock lockDs(m_dataSourcesMutex);
-			std::shared_lock lockP(m_patchesMutex);
+			std::unique_lock lockP(m_patchesMutex);
 
-			auto patchModifications = m_patchModifications;
-
-			juce::Array<juce::var> dss;
-
-			for (const auto& it : m_dataSources)
+			for (const auto& name : getPropertyNames(_ours, _merged))
 			{
-				const auto& dataSource = it.second;
+				const juce::Identifier id{juce::String(name)};
+				const auto& merged = _merged[id];
 
-				// if we cannot save patch modifications to a separate file, add them to the global file
-				if(!saveJson(dataSource))
+				if(juce::JSON::toString(_ours[id], true) == juce::JSON::toString(merged, true))
+					continue;
+
+				auto key = PatchKey::fromString(name, _ds);
+
+				if(!key.isValid())
+					continue;
+
+				PatchModificationsPtr mods;
+
+				if(merged.isObject())
 				{
-#ifdef _DEBUG
-					assert(dataSource->type != SourceType::LocalStorage && "expected separate json for local storage, unable to write file");
-#endif
-					for (const auto& patch : dataSource->patches)
-					{
-						if(!patch->modifications || patch->modifications->empty())
-							continue;
-
-						patchModifications.insert({PatchKey(*patch), patch->modifications});
-					}
+					mods = std::make_shared<PatchModifications>();
+					mods->deserialize(merged);
+					if(mods->empty())
+						mods.reset();
 				}
-				if (dataSource->origin != DataSourceOrigin::Manual)
-					continue;
 
-				if (dataSource->type == SourceType::Rom)
-					continue;
+				auto ds = _ds;
 
-				auto* o = new juce::DynamicObject();
+				if(!ds)
+				{
+					const auto it = m_dataSources.find(*key.source);
+					if(it != m_dataSources.end())
+						ds = it->second;
+				}
 
-				o->setProperty("type", juce::String(toString(dataSource->type)));
-				o->setProperty("name", juce::String(dataSource->name));
+				if(const auto patch = ds ? ds->getPatch(key) : PatchPtr())
+				{
+					if(mods)
+						assign(patch, mods);
+					else
+						patch->modifications.reset();
 
-				dss.add(o);
-			}
-			json->setProperty("datasources", dss);
-
-			// save MIDI bank assignments for all datasources (including ROM), and those still waiting for their
-			// datasource, such as the ROM banks of a ROM that is not loaded right now
-			juce::Array<juce::var> bankAssignments;
-
-			const auto addBankAssignment = [&bankAssignments](const DataSource& _ds, const std::string& _rom, const uint32_t _midiBankNumber)
-			{
-				auto* o = new juce::DynamicObject();
-				o->setProperty("type", juce::String(toString(_ds.type)));
-				o->setProperty("name", juce::String(_ds.name));
-				o->setProperty("bank", static_cast<int>(_ds.bank));
-				if (!_rom.empty())
-					o->setProperty("rom", juce::String(_rom));
-				o->setProperty("midiBankNumber", static_cast<int>(_midiBankNumber));
-				bankAssignments.add(o);
-			};
-
-			for (const auto& it : m_dataSources)
-			{
-				const auto& dataSource = it.second;
-				if (dataSource->midiBankNumber != g_invalidMidiBankNumber)
-					addBankAssignment(*dataSource, dataSource->romName, dataSource->midiBankNumber);
+					changed.push_back(patch);
+				}
+				else
+				{
+					// a patch that is not there keeps them until it is, see indexPatches()
+					m_patchModifications.erase(key);
+					if(mods)
+						m_patchModifications.insert({key, mods});
+				}
 			}
 
-			for (const auto& [key, midiBankNumber] : m_pendingMidiBankAssignments)
-				addBankAssignment(key.first, key.second, midiBankNumber);
-
-			json->setProperty("midiBankAssignments", bankAssignments);
-
-			saveLocalStorage();
-
-			auto* tagTypes = new juce::DynamicObject();
-
-			for (const auto& it : m_tags)
-			{
-				const auto type = it.first;
-				const auto& tags = it.second;
-
-				if(tags.empty())
-					continue;
-
-				juce::Array<juce::var> tagsArray;
-				for (const auto& tag : tags)
-					tagsArray.add(juce::String(tag));
-
-				tagTypes->setProperty(juce::String(toString(type)), tagsArray);
-			}
-
-			json->setProperty("tags", tagTypes);
-			
-			auto* tagColors = new juce::DynamicObject();
-
-			for (const auto& it : m_tagColors)
-			{
-				const auto type = it.first;
-				const auto& tags = it.second;
-
-				if(tags.empty())
-					continue;
-
-				auto* colors = new juce::DynamicObject();
-				for (const auto& [tag, col] : tags)
-					colors->setProperty(juce::String(tag), static_cast<juce::int64>(col));
-
-				tagColors->setProperty(juce::String(toString(type)), colors);
-			}
-
-			json->setProperty("tagColors", tagColors);
-
-			auto* patchMods = new juce::DynamicObject();
-
-			for (const auto& it : patchModifications)
-			{
-				const auto& key = it.first;
-				const auto& mods = it.second;
-
-				if (mods->empty())
-					continue;
-
-				auto* obj = mods->serialize();
-
-				patchMods->setProperty(juce::String(key.toString()), obj);
-			}
-
-			json->setProperty("patches", patchMods);
+			if(!changed.empty())
+				updateSearches(changed);
 		}
 
-		return saveJson(jsonFile, json);
+		if(!changed.empty())
+			markSearchesDirty(changed);
+	}
+
+	void DB::syncFileJson(const DataSourceNodePtr& _ds, const bool _othersWrote, bool& _wrote, std::set<DataSourceNodePtr>& _modificationsInGlobalJson)
+	{
+		const auto file = getJsonFile(*_ds);
+		const auto path = file.getFullPathName().toStdString();
+
+		// A file in a folder that cannot be written. Its modifications go into the global json, as they did before
+		// a file could be merged
+		if(m_unwritableJsonFiles.find(path) != m_unwritableJsonFiles.end())
+		{
+			_modificationsInGlobalJson.insert(_ds);
+			return;
+		}
+
+		// none loaded, there is nothing to tell what its json is for
+		if(_ds->patches.empty())
+			return;
+
+		const auto ours = flattenJson(createJson(_ds));
+
+		const auto itBase = m_fileJsonBases.find(path);
+		const auto base = itBase != m_fileJsonBases.end() ? itBase->second : FlatJson();
+
+		auto theirs = base;
+
+		if(_othersWrote)
+		{
+			juce::var json;
+			if(!file.existsAsFile())
+				theirs.clear();
+			else if(juce::JSON::parse(file.loadFileAsString(), json).wasOk())
+				theirs = flattenJson(json);
+		}
+
+		const auto merged = theirs == base ? ours : merge(base, ours, theirs);
+
+		if(merged != theirs)
+		{
+			const auto json = unflattenJson(merged);
+
+			if(merged.empty() ? !deleteFile(file) : !saveJson(file, json.getDynamicObject()))
+			{
+				m_unwritableJsonFiles.insert(path);
+				_modificationsInGlobalJson.insert(_ds);
+				return;
+			}
+
+			_wrote = true;
+		}
+
+		if(merged != ours)
+			applyPatchModifications(unflattenJson(ours)["patches"], unflattenJson(merged)["patches"], _ds);
+
+		m_fileJsonBases[path] = merged;
+	}
+
+	void DB::syncUserBank(const DataSourceNodePtr& _ds, const bool _othersWrote, bool& _wrote)
+	{
+		const auto path = getLocalStorageFile(*_ds).getFullPathName().toStdString();
+
+		std::vector<PatchPtr> ours;
+		{
+			std::shared_lock lock(m_patchesMutex);
+			ours.assign(_ds->patches.begin(), _ds->patches.end());
+		}
+		DataSource::sortByProgram(ours);
+
+		const auto oursEntries = getUserBankEntries(ours);
+
+		const auto itBase = m_userBankBases.find(path);
+		const auto base = itBase != m_userBankBases.end() ? itBase->second : std::vector<std::string>();
+
+		std::vector<PatchPtr> theirs;
+		auto theirsEntries = base;
+
+		if(_othersWrote)
+		{
+			theirs = readPatches(_ds);
+			theirsEntries = getUserBankEntries(theirs);
+		}
+
+		if(theirsEntries == base)
+		{
+			if(oursEntries != base)
+			{
+				if(!writeUserBank(_ds, ours))
+					return;
+				_wrote = true;
+			}
+			m_userBankBases[path] = oursEntries;
+			return;
+		}
+
+		if(oursEntries == base)
+		{
+			// only the other instance changed it
+			replacePatches(_ds, theirs);
+			m_userBankBases[path] = theirsEntries;
+			return;
+		}
+
+		// Both changed it: the patches of the other one, without those that this one removed, and the ones that it
+		// added. A patch that this one changed counts as removed and added, it goes to the end
+		std::map<std::string, int> ourChanges;	// > 0: removed, < 0: added
+		for (const auto& e : base)
+			++ourChanges[e];
+		for (const auto& e : oursEntries)
+			--ourChanges[e];
+
+		std::vector<PatchPtr> merged;
+
+		for (size_t i=0; i<theirs.size(); ++i)
+		{
+			auto& c = ourChanges[theirsEntries[i]];
+			if(c > 0)
+				--c;
+			else
+				merged.push_back(theirs[i]);
+		}
+
+		for (size_t i=0; i<ours.size(); ++i)
+		{
+			auto& c = ourChanges[oursEntries[i]];
+			if(c >= 0)
+				continue;
+			++c;
+			merged.push_back(ours[i]);
+		}
+
+		if(!writeUserBank(_ds, merged))
+			return;
+
+		_wrote = true;
+
+		const auto patches = readPatches(_ds);
+		replacePatches(_ds, patches);
+		m_userBankBases[path] = getUserBankEntries(patches);
+	}
+
+	bool DB::writeUserBank(const DataSourceNodePtr& _ds, const std::vector<PatchPtr>& _patches)
+	{
+		const auto file = getLocalStorageFile(*_ds);
+		const auto jsonFile = getJsonFile(*_ds);
+
+		if(_patches.empty())
+			return deleteFile(file) && deleteFile(jsonFile);
+
+		const juce::var json(new juce::DynamicObject());
+		const juce::var patchMods(new juce::DynamicObject());
+
+		{
+			std::shared_lock lock(m_patchesMutex);
+
+			if(!writePatchesToFile(file, _patches))
+				return false;
+
+			for (size_t i=0; i<_patches.size(); ++i)
+			{
+				const auto& patch = _patches[i];
+				const auto mods = patch->modifications;
+
+				if(!mods || mods->empty())
+					continue;
+
+				// the program number of a patch is its position in the file when the bank is read
+				PatchKey key;
+				key.source = _ds;
+				key.hash = patch->hash;
+				key.program = static_cast<uint32_t>(i);
+
+				patchMods.getDynamicObject()->setProperty(juce::String(key.toString(false)), mods->serialize());
+			}
+		}
+
+		if(patchMods.getDynamicObject()->getProperties().isEmpty())
+			return deleteFile(jsonFile);
+
+		json.getDynamicObject()->setProperty("patches", patchMods);
+
+		return saveJson(jsonFile, json.getDynamicObject());
+	}
+
+	std::vector<std::string> DB::getUserBankEntries(const std::vector<PatchPtr>& _patches) const
+	{
+		// a patch of a user bank is its data and its modifications, see syncUserBank()
+		std::shared_lock lock(m_patchesMutex);
+
+		std::vector<std::string> entries;
+		entries.reserve(_patches.size());
+
+		for (const auto& patch : _patches)
+		{
+			std::string entry(patch->sysex.begin(), patch->sysex.end());
+			entry += '\0';
+
+			if(const auto mods = patch->modifications)
+				entry += toCanonicalString(juce::var(mods->serialize()));
+
+			entries.push_back(std::move(entry));
+		}
+
+		return entries;
 	}
 
 	juce::File DB::getJsonFile(const DataSource& _ds) const
@@ -1851,57 +2761,6 @@ namespace pluginLib::patchDB
 		if(_ds.type == SourceType::File)
 			return {_ds.name + ".json"};
 		return {};
-	}
-
-	bool DB::saveJson(const DataSourceNodePtr& _ds)
-	{
-		if(!_ds)
-			return false;
-
-		auto filename = getJsonFile(*_ds);
-
-		if(filename.getFileName().isEmpty())
-			return _ds->patches.empty();
-
-		if(!juce::File::isAbsolutePath(filename.getFullPathName()))
-			filename = m_settingsDir.getChildFile(filename.getFullPathName());
-
-		if(_ds->patches.empty())
-		{
-			filename.deleteFile();
-			return true;
-		}
-
-		juce::DynamicObject* patchMods = nullptr;
-
-		for (const auto& patch : _ds->patches)
-		{
-			const auto mods = patch->modifications;
-
-			if(!mods || mods->empty())
-				continue;
-
-			auto* obj = mods->serialize();
-
-			if(!patchMods)
-				patchMods = new juce::DynamicObject();
-
-			const auto key = PatchKey(*patch);
-
-			patchMods->setProperty(juce::String(key.toString(false)), obj);
-		}
-
-		if(!patchMods)
-		{
-			filename.deleteFile();
-			return true;
-		}
-
-		auto* json = new juce::DynamicObject();
-
-		json->setProperty("patches", patchMods);
-
-		return saveJson(filename, json);
 	}
 
 	bool DB::saveJson(const juce::File& _target, juce::DynamicObject* _src)
@@ -1927,48 +2786,6 @@ namespace pluginLib::patchDB
 		const auto filename = createValidFilename(_ds.name);
 
 		return m_settingsDir.getChildFile(filename + ".syx");
-	}
-
-	bool DB::saveLocalStorage()
-	{
-		std::map<DataSourceNodePtr, std::set<PatchPtr>> localStoragePatches;
-
-		for (const auto& it : m_dataSources)
-		{
-			const auto& ds = it.second;
-
-			if (ds->type == SourceType::LocalStorage)
-				localStoragePatches.insert({ds, ds->patches});
-		}
-
-		if (localStoragePatches.empty())
-			return false;
-
-		std::vector<PatchPtr> patchesVec;
-		patchesVec.reserve(128);
-
-		bool res = true;
-
-		for (const auto& it : localStoragePatches)
-		{
-			const auto& ds = it.first;
-			const auto& patches = it.second;
-
-			const auto file = getLocalStorageFile(*ds);
-
-			if(patches.empty())
-			{
-				deleteFile(file);
-			}
-			else
-			{
-				patchesVec.assign(patches.begin(), patches.end());
-				DataSource::sortByProgram(patchesVec);
-				if(!writePatchesToFile(file, patchesVec))
-					res = false;
-			}
-		}
-		return res;
 	}
 
 	void DB::pushError(std::string _string)
@@ -2006,13 +2823,24 @@ namespace pluginLib::patchDB
 		m_cacheDirty = true;
 
 		const auto cacheFile = getCacheFile();
-
-		if(!cacheFile.existsAsFile())
-			return false;
+		const auto jsonFile = getJsonFile();
 
 		std::vector<uint8_t> data;
-		if(!baseLib::filesystem::readFile(data, cacheFile.getFullPathName().toStdString()))
-			return false;
+		std::string jsonText;
+
+		{
+			// the cache and the json, not while another instance writes them, see saveJson()
+			const baseLib::FileLock lock(getLockFile().getFullPathName().toStdString(), g_lockTimeoutMs);
+
+			if(!cacheFile.existsAsFile())
+				return false;
+
+			if(!baseLib::filesystem::readFile(data, cacheFile.getFullPathName().toStdString()))
+				return false;
+
+			if(jsonFile.existsAsFile())
+				jsonText = jsonFile.loadFileAsString().toStdString();
+		}
 
 		try
 		{
@@ -2192,10 +3020,49 @@ namespace pluginLib::patchDB
 			else
 				return false;
 
+			// ROM data version stamp (see getRomDataVersion). Written after the
+			// chunks above; absent in older caches, which reads as 0. On
+			// mismatch drop the ROM data sources from the restored set - they
+			// re-register at startup and rescan with the current decoders.
+			uint32_t romDataVersion = 0;
+			if(!stream.endOfStream())
+			{
+				if(auto s = stream.tryReadChunk(chunks::g_patchManagerRomVersion, 1))
+					romDataVersion = s.read<uint32_t>();
+			}
+
+			// The json that the cache was saved with. Each instance saves a cache when it closes, but another instance
+			// may have written the files since this one last read them: such a cache misses what the other one changed,
+			// the json is loaded instead (BUG-10626). A cache saved before 2.2.31 has none
+			std::string jsonStamp;
+			if(!stream.endOfStream())
+			{
+				if(auto s = stream.tryReadChunk(chunks::g_patchManagerJsonStamp, 1))
+					jsonStamp = s.readString();
+			}
+
+			if(jsonStamp != getJsonStamp(jsonText))
+				return false;
+
+			if(romDataVersion != m_romDataVersion)
+			{
+				for(auto it = resultDataSources.begin(); it != resultDataSources.end();)
+				{
+					if(it->first.type == SourceType::Rom)
+						it = resultDataSources.erase(it);
+					else
+						++it;
+				}
+			}
+
 			m_dataSources = resultDataSources;
 			m_tags = resultTags;
 			m_tagColors = resultTagColors;
 			m_patchModifications = resultPatchModifications;
+
+			// what this instance read, the base of saveJson()
+			m_jsonText = jsonText;
+			m_jsonBase = flattenJson(juce::JSON::parse(juce::String(jsonText)));
 
 			// ROM banks are not taken from the cache. The plugin registers the banks of the ROM it has loaded on every
 			// start, and a cached bank outlives a change of that ROM, another model or another version, or presets
@@ -2211,7 +3078,8 @@ namespace pluginLib::patchDB
 				}
 				ds->patches.clear();
 
-				if (ds->midiBankNumber != g_invalidMidiBankNumber)
+				// a number out of reach of a bank select is dropped, see loadJson
+				if (ds->midiBankNumber < g_midiBankNumberCount)
 					m_pendingMidiBankAssignments.insert({midiBankKey(*ds), ds->midiBankNumber});
 			}
 
@@ -2368,6 +3236,19 @@ namespace pluginLib::patchDB
 					mods->write(outStream);
 				}
 			}
+
+			{
+				// write the ROM data version stamp (older readers stop before
+				// it, loadCache treats its absence as version 0)
+				baseLib::ChunkWriter cwRv(outStream, chunks::g_patchManagerRomVersion, 1);
+				outStream.write(m_romDataVersion);
+			}
+
+			{
+				// the json that this cache goes with, behind the ROM data version, where older readers stop. See loadCache()
+				baseLib::ChunkWriter cwJs(outStream, chunks::g_patchManagerJsonStamp, 1);
+				outStream.write(getJsonStamp(m_jsonText));
+			}
 		}
 
 		std::vector<uint8_t> buffer;
@@ -2386,5 +3267,10 @@ namespace pluginLib::patchDB
 	juce::File DB::getJsonFile() const
 	{
 		return m_settingsDir.getChildFile(g_filenameJson);
+	}
+
+	juce::File DB::getLockFile() const
+	{
+		return m_settingsDir.getChildFile(g_filenameLock);
 	}
 }

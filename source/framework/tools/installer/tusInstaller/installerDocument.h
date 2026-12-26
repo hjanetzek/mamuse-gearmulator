@@ -29,8 +29,10 @@ namespace juceRmlUi
 namespace pluginManager
 {
 	class ChangelogPage;
+	class ReadmePage;
 	class DetailPage;
 	class InstallerDataProvider;
+	class OfflinePage;
 	class PreferencesPage;
 
 	// Owns the RmlUi document and turns the catalog into one row per product.
@@ -48,7 +50,9 @@ namespace pluginManager
 			List,
 			Detail,
 			Changelog,
-			Preferences
+			Readme,
+			Preferences,
+			Offline
 		};
 
 		explicit InstallerDocument(InstallerDataProvider& _dataProvider);
@@ -62,6 +66,9 @@ namespace pluginManager
 		void setHandlers(std::function<void()> _onTeamLogin, std::function<void()> _onDonatorLogin,
 		                 std::function<void()> _onRefresh);
 
+		// Put off while something is being installed and done once that is through: it replaces every row,
+		// and the builds a run has unpacked but not copied into place yet were lost with them.
+		//
 		// Not const: the preferences page writes the install locations back.
 		void rebuild(PluginManager& _pluginManager);
 
@@ -90,6 +97,12 @@ namespace pluginManager
 		void loginFailed(const std::string& _message);
 		void closeLogin();
 
+		// What every row says is installed, read from the disk again. Cheap - it is the manifest and
+		// a look at whether the files are still there - and not a catalog refresh, which goes to the
+		// network and is not what changed. Also whenever the window is brought back, since what is
+		// on disk is changed elsewhere: a plugin started in a DAW says whether it found its ROM.
+		void refreshInstalled();
+
 	private:
 		// What the user has ticked. The rows own this while they exist, and every one of them is
 		// destroyed each time the catalog is read - so without a copy out here a refresh, or a walk
@@ -98,10 +111,14 @@ namespace pluginManager
 		// What is wanted rather than what is not, so that a product or a format seen for the first
 		// time arrives unticked (EMU-248). Everything ticked was what a first start showed, and a
 		// first "Install selected" then put every format of every product on the machine.
+		//
+		// The instrument is the one part that is wanted unless somebody says otherwise (BUG-10562), so
+		// only its being unticked is written down.
 		struct Selection
 		{
 			std::set<std::string> selectedFormats;
 			bool fx = false;
+			bool instr = true;
 		};
 
 		Rml::ElementDocument* getDocument() const;
@@ -133,29 +150,39 @@ namespace pluginManager
 
 		void createPreferencesPage(Rml::ElementDocument& _doc, PluginManager& _pluginManager);
 
+		void createOfflinePage(Rml::ElementDocument& _doc, PluginManager& _pluginManager);
+
+		// Installing from another folder, or from the server again with an empty one: the catalog is read
+		// again from there.
+		void setSource(const std::string& _folder);
+
 		// The way out of Preferences, whether by its Back button or by pressing Preferences again.
 		void closePreferences();
 
 		void showPage(Page _page);
 
-		// The changelog of the product the detail page shows.
+		// The changelog and the README of the product the detail page shows.
 		void showChangelog();
+		void showReadme();
 		void showDetail(const Product& _product);
+
+		// The row of a product in the list, if it has one.
+		PluginEntryController* findEntry(const std::string& _productId) const;
 
 		void setStatusInternal(Rml::ElementDocument& _doc, const std::string& _text);
 
 		// Label, colour and whether the section is there at all, from the two flags below.
 		void updateTeamLogin() const;
 
-		// Read off the rows before they are thrown away, put back on the ones built in their place.
+		// Read off the rows whenever one of them changes, and put back on the ones built in place of
+		// them after a refresh.
 		void rememberSelection();
 
 		// And keeps it between runs, because somebody who installs one format only has said so
 		// already and should not have to say it again every time the window opens.
 		//
-		// What is written down is what was turned OFF. A format that turns up later - a plugin that
-		// gains one, or a Mac, which has AU where the others do not - is then ticked like everything
-		// else, rather than off for never having been in the file.
+		// What is written down is what was turned ON, so a format or a product that turns up later
+		// arrives unticked (EMU-248).
 		void loadSelection();
 		void saveSelection() const;
 		void applySelection(PluginEntryController& _entry) const;
@@ -167,11 +194,6 @@ namespace pluginManager
 
 		// The chips read the rows, so anything that moves every row at once has to refresh them.
 		void updateFormatChips() const;
-
-		// What every row says is installed, read from the disk again. Cheap - it is the manifest and
-		// a look at whether the files are still there - and not a catalog refresh, which goes to the
-		// network and is not what changed.
-		void refreshInstalled();
 
 		// The status line under the header: how much is on offer, and why that is not everything.
 		std::string summary(size_t _shown) const;
@@ -201,11 +223,19 @@ namespace pluginManager
 		PluginInstaller::Pending m_bulkElevated;
 		PluginEntryController::Bulk m_bulkWhat = PluginEntryController::Bulk::Install;
 
+		// A rebuild that came while something was being installed, see rebuild.
+		bool m_rebuildWaiting = false;
+
+		bool isInstalling() const;
+		void rebuildIfWaiting();
+
 		std::string m_problem;
 
 		// The header's Refresh, and whether there is a catalog on its way already - a second one
 		// started on top of the first would be twenty requests for an answer nobody reads.
 		Rml::Element* m_refreshButton = nullptr;
+		Rml::Element* m_preferencesButton = nullptr;
+		Rml::Element* m_offlineButton = nullptr;
 		Rml::Element* m_selfUpdate = nullptr;
 
 		// The pictures being fetched right now, by file name. Several products share one - a test
@@ -228,7 +258,9 @@ namespace pluginManager
 		std::unique_ptr<LoginDialog> m_login;
 		std::unique_ptr<DetailPage> m_detail;
 		std::unique_ptr<ChangelogPage> m_changelog;
+		std::unique_ptr<ReadmePage> m_readme;
 		std::unique_ptr<PreferencesPage> m_preferences;
+		std::unique_ptr<OfflinePage> m_offline;
 		std::unique_ptr<juceRmlUi::Tooltips> m_tooltips;
 		Rml::Element* m_pluginList = nullptr;
 		Rml::Element* m_formatToggles = nullptr;

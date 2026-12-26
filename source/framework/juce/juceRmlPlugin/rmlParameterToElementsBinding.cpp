@@ -24,14 +24,11 @@ namespace rmlPlugin
 			{
 				m_onSoftKnobTargetChanged.set(softknob->onBind, [this](const pluginLib::Parameter* _param)
 				{
-					if (!_param)
-						return;
-
 					juceRmlUi::RmlInterfaces::ScopedAccess access(m_binding.getRmlComponent());
 
 					// a new range or step makes the elements clamp and snap their value, which is not a user edit
 					IgnoreChangeEvents ignore(*this);
-					setElementsParameterDefaults(_param);
+					setElementsParameterDefaults(_param ? _param : m_parameter);
 					updateElementsFromParameter();
 				});
 			}
@@ -124,8 +121,13 @@ namespace rmlPlugin
 		const auto& desc = _parameter->getDescription();
 		const auto& range = desc.range;
 
-		_element->SetAttribute("min", range.getStart());
-		_element->SetAttribute("max", range.getEnd());
+		// parammin / parammax narrow an element to part of the range, for a parameter whose remaining values are
+		// named options set by other elements (a pan knob next to RND / ALT buttons). A value outside shows clamped
+		const auto min = std::max(range.getStart(), _element->GetAttribute<int>("parammin", range.getStart()));
+		const auto max = std::min(range.getEnd(), _element->GetAttribute<int>("parammax", range.getEnd()));
+
+		_element->SetAttribute("min", min);
+		_element->SetAttribute("max", max);
 		_element->SetAttribute("default", _parameter->getDefault());
 		_element->SetAttribute("step", _parameter->getDescription().step);
 	}

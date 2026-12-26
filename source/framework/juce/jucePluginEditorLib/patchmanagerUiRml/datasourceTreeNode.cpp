@@ -52,6 +52,10 @@ namespace jucePluginEditorLib::patchManagerRml
 			if (_ds->origin == pluginLib::patchDB::DataSourceOrigin::Manual)
 				return getDataSourceTitle(*_ds);
 
+			// only a file or folder name is a path, a ROM bank may have a slash in its name
+			if (_ds->type != pluginLib::patchDB::SourceType::File && _ds->type != pluginLib::patchDB::SourceType::Folder)
+				return getDataSourceTitle(*_ds);
+
 			auto t = getDataSourceTitle(*_ds);
 			const auto pos = t.find_last_of("\\/");
 			if (pos != std::string::npos)
@@ -118,6 +122,19 @@ namespace jucePluginEditorLib::patchManagerRml
 		{
 			getDB().refreshDataSource(m_dataSource);
 		});
+
+		if (m_dataSource->type == pluginLib::patchDB::SourceType::File || m_dataSource->type == pluginLib::patchDB::SourceType::LocalStorage)
+		{
+			menu.addEntry("Send to MIDI Output", getDB().hasMidiOutput(), false, [this]
+			{
+				if (getDB().sendDataSourceToMidiOutput(m_dataSource))
+					return;
+
+				genericUI::MessageBox::showOk(genericUI::MessageBox::Icon::Warning,
+					"Patch Manager",
+					"Could not start the bank transfer. Check that the MIDI output is open, the previous transfer has finished, and the selection contains valid SysEx.");
+			});
+		}
 
 		if(m_dataSource->type == pluginLib::patchDB::SourceType::File || 
 			m_dataSource->type == pluginLib::patchDB::SourceType::Folder ||

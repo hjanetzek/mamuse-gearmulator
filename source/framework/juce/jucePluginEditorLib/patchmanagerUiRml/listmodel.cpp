@@ -49,6 +49,12 @@ namespace jucePluginEditorLib::patchManagerRml
 		});
 	}
 
+	ListModel::~ListModel()
+	{
+		// a search that is still running would keep going for a list that no longer exists
+		cancelSearch();
+	}
+
 	PatchManagerUiRml& ListModel::getPatchManager() const
 	{
 		return m_patchManager;
@@ -381,6 +387,16 @@ namespace jucePluginEditorLib::patchManagerRml
 				menu.addEntry("Locate", [this, patch]
 				{
 					m_patchManager.setSelectedDataSource(patch->source.lock());
+				});
+
+				menu.addEntry("Send to MIDI Output", getDB().hasMidiOutput(), false, [this, patch]
+				{
+					if (getDB().sendPatchToMidiOutput(patch))
+						return;
+
+					genericUI::MessageBox::showOk(genericUI::MessageBox::Icon::Warning,
+						"Patch Manager",
+						"Could not start the patch transfer. Check that the MIDI output is open, the previous transfer has finished, and the selection contains valid SysEx.");
 				});
 			}
 

@@ -13,9 +13,11 @@
 
 #include "RmlUi/Core/Elements/ElementFormControlInput.h"
 
+#include <array>
+
 namespace jucePluginEditorLib::patchManagerRml
 {
-	PatchManagerUiRml::PatchManagerUiRml(Editor& _editor, patchManager::PatchManager& _db, juceRmlUi::RmlComponent& _comp, Rml::Element* _root, PatchManagerDataModel& _dataModel, const std::vector<patchManager::GroupType>& _groupTypes)
+	PatchManagerUiRml::PatchManagerUiRml(Editor& _editor, patchManager::PatchManager& _db, juceRmlUi::RmlComponent& _comp, Rml::Element* _root, PatchManagerDataModel& _dataModel, const std::vector<patchManager::GroupType>& _groupTypes, const patchManager::LayoutType _defaultLayout)
 		: PatchManagerUi(_editor, _db)
 		, m_rmlComponent(_comp)
 		, m_dataModel(_dataModel)
@@ -32,6 +34,17 @@ namespace jucePluginEditorLib::patchManagerRml
 		, m_rootLayoutList(juceRmlUi::helper::findChild(_root, "pm-layout-list"))
 		, m_rootLayoutGrid(juceRmlUi::helper::findChild(_root, "pm-layout-grid"))
 	{
+		const std::array<Search*, 4> searches{&m_searchTreeDS, &m_searchTreeTags, &m_searchList, &m_searchGrid};
+
+		for (auto* search : searches)
+		{
+			search->setOnClearAll([searches]
+			{
+				for (auto* s : searches)
+					s->clear();
+			});
+		}
+
 		for (const auto group : _groupTypes)
 			m_treeDS.addGroup(group);
 
@@ -45,7 +58,8 @@ namespace jucePluginEditorLib::patchManagerRml
 
 		const auto& config = getEditor().getProcessor().getConfig();
 
-		if(config.getIntValue("pm_layout", static_cast<int>(LayoutType::List)) == static_cast<int>(LayoutType::Grid))
+		const auto defaultLayout = _defaultLayout == patchManager::LayoutType::Grid ? LayoutType::Grid : LayoutType::List;
+		if(config.getIntValue("pm_layout", static_cast<int>(defaultLayout)) == static_cast<int>(LayoutType::Grid))
 			setLayout(LayoutType::Grid);
 	}
 

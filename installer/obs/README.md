@@ -5,14 +5,20 @@ These files are the OBS package `home:theusualsuspects/TheUsualSuspects`:
 distributions, `TheUsualSuspects.dsc` plus `debian.*` for Debian and Ubuntu, and `PKGBUILD` for
 Arch. OBS picks the recipe per target from the same package.
 
-One build per target produces one package per product. The synths hold that
-synth's VST2, VST3, CLAP and LV2 plugins: `theusualsuspects-osirus`, `-ostirus`,
-`-vavra`, `-xenia`, `-nodalred2x` and `-je8086`. `theusualsuspects-88emu` is the
-exception, holding the `88emuPlayer` and `88EmuCli` programs, which is why the
-build turns standalones on; the synths' standalones are built with them but not
-installed. Adding a product means a subpackage in the spec, a `Package:` stanza
-in `debian.control`, a `debian.<package>.install` file, an entry in the dsc's
-`Binary:` list and a package function in the `PKGBUILD`.
+One build per target produces one package per product, holding that product's
+VST2, VST3, CLAP and LV2 plugins: `theusualsuspects-osirus`, `-ostirus`,
+`-vavra`, `-goldfinger`, `-xenia`, `-nodalred2x`, `-je8086`, `-bluegiant`, `-jade`, `-soniqvx`,
+`-candyverb`, `-digispace`, `-ol3s`, `-triplexd330`, `-triplexr330` and `-triplexx330`.
+`theusualsuspects-88emu` is the exception, holding the `88emuPlayer` and
+`88EmuCli` programs, which is why the build turns standalones on; the plugins'
+standalones are built with them but not installed.
+
+Adding a product means a subpackage in the spec, a `Package:` stanza in
+`debian.control`, a `debian.<package>.install` file, an entry in the dsc's
+`Binary:` list and a package function in the `PKGBUILD`. All five, every time:
+Debian and Arch pick files by name and silently drop whatever no package claims,
+while rpm fails the build on an unpackaged file, so a forgotten product shows up
+as an openSUSE/Fedora failure and as a quietly missing plugin everywhere else.
 
 ## Targets
 
@@ -83,9 +89,15 @@ tarball. The build itself is offline and fetches nothing.
 
 ## Bumping the version
 
-`project(gearmulator VERSION x.y.z)` in the top-level `CMakeLists.txt` is the
-source of truth, and the release tag is named after it. Mirror it in `_service`
-(`revision` and `version`), the spec (`Version:`), the dsc (`Version:` and
+The release tag is the source of truth, and `project(gearmulator VERSION x.y.z)`
+in the top-level `CMakeLists.txt` is named after it -- but only at the tag: the
+version is bumped on `main` right after a release, so a build from `main` is a
+build of the released version plus fixes and the packages keep the released
+number. Taking the bumped one would spend a version that has not shipped, and
+the next real release of it would then look like no update at all.
+
+Mirror the version in `_service` (`revision` and `version`), the spec
+(`Version:`), the dsc (`Version:` and
 `DEBTRANSFORM-TAR:`), `PKGBUILD` (`pkgver`) and a new `debian.changelog` entry,
 then `osc commit` the package: a version that does not move leaves apt and
 pacman seeing no update, however new the binaries are.
@@ -107,4 +119,7 @@ pacman seeing no update, however new the binaries are.
   `multimedia:proaudio`, and only a hurdle for openSUSE:Factory.
 - `theusualsuspects-88emu` ships programs but no `.desktop` file, icon or
   AppStream metadata yet, so they start from a terminal, not from a menu.
+- Fedora needs `jack-audio-connection-kit-devel`, not the pipewire one: pipewire's
+  devel package keeps `libjack.so` in `%{_libdir}/pipewire-0.3/jack` and only its
+  `jack.pc` points there, so the plain `-ljack` that portaudio emits does not resolve.
 - No firmware is included.

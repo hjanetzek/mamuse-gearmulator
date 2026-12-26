@@ -5,6 +5,7 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <thread>
 
@@ -19,10 +20,11 @@ namespace
 	using namespace pluginLib::patchDB;
 	using pluginLib::ProgramChangeRouter;
 
-	// F0 7D <name...> F7
-	synthLib::SysexBuffer patchDump(const std::string& _name)
+	// F0 7D <unused> <name...> F7. The name is all the sound there is, the unused byte is part of the hash but not of
+	// the sound, like the bytes that a device fills in on its own when it sends what it plays
+	synthLib::SysexBuffer patchDump(const std::string& _name, const uint8_t _unused = 0)
 	{
-		synthLib::SysexBuffer d{0xf0, 0x7d};
+		synthLib::SysexBuffer d{0xf0, 0x7d, _unused};
 		d.insert(d.end(), _name.begin(), _name.end());
 		d.push_back(0xf7);
 		return d;
@@ -30,9 +32,9 @@ namespace
 
 	std::string nameOf(const synthLib::SysexBuffer& _dump)
 	{
-		if (_dump.size() < 3)
+		if (_dump.size() < 4)
 			return {};
-		return {_dump.begin() + 2, _dump.end() - 1};
+		return {_dump.begin() + 3, _dump.end() - 1};
 	}
 
 	synthLib::SMidiEvent programChange(const uint8_t _channel, const uint8_t _program)
@@ -122,6 +124,13 @@ namespace
 			return true;
 		}
 
+		// counts the files read, a data source restored from the cache reads none
+		bool loadFile(DataList& _results, const std::string& _file) override
+		{
+			++fileLoads;
+			return PatchManager::loadFile(_results, _file);
+		}
+
 		bool loadRomData(DataList& _results, const uint32_t _bank, uint32_t) override
 		{
 			if (_bank != 0)
@@ -145,6 +154,11 @@ namespace
 		Data applyModifications(const PatchPtr& _patch, const pluginLib::FileType&, pluginLib::ExportType) const override
 		{
 			return patchDump(_patch->getName());
+		}
+
+		bool equals(const PatchPtr& _a, const PatchPtr& _b) const override
+		{
+			return nameOf(_a->sysex) == nameOf(_b->sysex);
 		}
 
 		uint32_t getCurrentPart() const override
@@ -203,6 +217,7 @@ namespace
 
 		std::vector<std::pair<std::string, uint32_t>> activated;
 		std::vector<std::pair<std::string, uint32_t>> loadedByProgramChange;
+		std::atomic<int> fileLoads{0};
 
 	private:
 		DataList m_rom;
@@ -646,6 +661,115 @@ namespace
 		_pm.send = [&_device](const synthLib::SMidiEvent& _ev) { _device.send(_ev); };
 	}
 
+	void testContentSearch()
+	{
+		std::cout << "Testing a search by patch content while patches are added..." << std::endl;
+
+		const auto root = createTestDir();
+
+		{
+			TestPatchManager pm(root.getChildFile("settings"), {"Bass", "Lead", "Pad"});
+			TEST_ASSERT(pm.waitIdle());
+
+			const auto rom = pm.getDataSource(TestPatchManager::romBank());
+
+			SearchRequest request;
+			request.patch = pm.findPatch(rom, "Lead");
+			const auto handle = pm.search(std::move(request));
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(searchResultNames(pm, handle) == std::set<std::string>{"Lead"});
+
+			// patches added to the database, as when a bank is refreshed, only join it if they have that content
+			const auto bank = createUserBank(pm, "My Bank");
+			TEST_ASSERT(bank);
+			pm.copyPatchesTo(bank, {pm.findPatch(rom, "Bass"), pm.findPatch(rom, "Lead"), pm.findPatch(rom, "Pad")});
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(bank->patches.size() == 3);
+
+			const auto s = pm.getSearch(handle);
+			TEST_ASSERT(s);
+			std::shared_lock lock(s->resultsMutex);
+			TEST_ASSERT(s->results.size() == 2);
+			TEST_ASSERT(s->results.count(pm.findPatch(rom, "Lead")) == 1);
+			TEST_ASSERT(s->results.count(pm.findPatch(bank, "Lead")) == 1);
+		}
+
+		root.deleteRecursively();
+
+		std::cout << "  content search tests passed" << std::endl;
+	}
+
+	void testDeviceProgramChanged()
+	{
+		std::cout << "Testing the selection following what the device plays..." << std::endl;
+
+		const auto root = createTestDir();
+
+		{
+			TestPatchManager pm(root.getChildFile("settings"), {"Bass", "Lead", "Pad"});
+			TEST_ASSERT(pm.waitIdle());
+
+			const auto rom = pm.getDataSource(TestPatchManager::romBank());
+
+			// the device got a patch from elsewhere, a host restoring a state or a program change on the hardware
+			pm.editBuffers[1] = patchDump("Lead");
+			pm.onProgramChanged(1);
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(pm.getState().getPatch(1) == PatchKey(*pm.findPatch(rom, "Lead")));
+
+			// following the device does not send anything back to it
+			TEST_ASSERT(pm.activated.empty());
+
+			// a patch that is in no data source, an edited one for example, leaves the selection alone
+			pm.editBuffers[1] = patchDump("Edited");
+			pm.onProgramChanged(1);
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(pm.getState().getPatch(1) == PatchKey(*pm.findPatch(rom, "Lead")));
+
+			// the device plays the copy in a user bank that the user selected: the selection stays on that copy,
+			// it does not jump to the ROM patch with the same data
+			const auto bank = createUserBank(pm, "My Bank");
+			TEST_ASSERT(bank);
+			pm.copyPatchesTo(bank, {pm.findPatch(rom, "Pad")});
+			TEST_ASSERT(pm.waitIdle());
+			const auto copy = pm.findPatch(bank, "Pad");
+			TEST_ASSERT(copy);
+			TEST_ASSERT(pm.setSelectedPatch(1, copy, searchDataSource(pm, bank)));
+			pm.activated.clear();
+
+			pm.editBuffers[1] = patchDump("Pad");
+			pm.onProgramChanged(1);
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(pm.getState().getPatch(1) == PatchKey(*copy));
+			TEST_ASSERT(pm.activated.empty());
+
+			// the same, but the device fills in a byte that is no sound, so its dump has another hash than the copy
+			pm.editBuffers[1] = patchDump("Pad", 1);
+			pm.onProgramChanged(1);
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(pm.getState().getPatch(1) == PatchKey(*copy));
+
+			// a ROM patch picked from another list than its bank, the favourites for example, stays selected in that
+			// list when the device sends it back with such a byte
+			SearchRequest favourites;
+			favourites.name = "lead";
+			const auto favouritesHandle = pm.search(std::move(favourites));
+			TEST_ASSERT(pm.waitIdle());
+			const auto lead = pm.findPatch(rom, "Lead");
+			TEST_ASSERT(pm.setSelectedPatch(1, lead, favouritesHandle));
+
+			pm.editBuffers[1] = patchDump("Lead", 1);
+			pm.onProgramChanged(1);
+			TEST_ASSERT(pm.waitIdle());
+			TEST_ASSERT(pm.getState().getPatch(1) == PatchKey(*lead));
+			TEST_ASSERT(pm.getState().getSearchHandle(1) == favouritesHandle);
+		}
+
+		root.deleteRecursively();
+
+		std::cout << "  device program change tests passed" << std::endl;
+	}
+
 	void testProgramChanges()
 	{
 		std::cout << "Testing program changes that load patches..." << std::endl;
@@ -941,6 +1065,190 @@ namespace
 {
 	// EMU-228: a MIDI bank number belongs to the bank of one ROM. Switching the ROM removes the banks of one ROM and
 	// registers those of the other, which have the same names
+	// runs the timers of the instances until _condition holds, each looks for the writes of the others once a second
+	bool waitFor(const std::vector<TestPatchManager*>& _pms, const std::function<bool()>& _condition, const int _timeoutMs = 5000)
+	{
+		for (int i = 0; i < _timeoutMs / 5; ++i)
+		{
+			for (auto* pm : _pms)
+				pm->processPending();
+
+			if (_condition())
+				return true;
+
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return false;
+	}
+
+	void testInstances()
+	{
+		std::cout << "Testing instances that share their files..." << std::endl;
+
+		const auto root = createTestDir();
+		const auto settings = root.getChildFile("settings");
+		const std::vector<std::string> romNames{"Bass", "Lead", "Pad"};
+
+		TypedTags favourite;
+		favourite.add(TagType::Favourites, "Favourite");
+
+		TypedTags noFavourite;
+		noFavourite.addRemoved(TagType::Favourites, "Favourite");
+
+		const auto romPatch = [](TestPatchManager& _pm, const std::string& _name)
+		{
+			return _pm.findPatch(_pm.getDataSource(TestPatchManager::romBank()), _name);
+		};
+
+		const auto isFavourite = [](const PatchPtr& _patch)
+		{
+			return _patch && _patch->getTags(TagType::Favourites).containsAdded("Favourite");
+		};
+
+		const auto patchNames = [](const DataSourceNodePtr& _ds)
+		{
+			std::multiset<std::string> names;
+			if (_ds)
+			{
+				for (const auto& p : _ds->patches)
+					names.insert(p->getName());
+			}
+			return names;
+		};
+
+		// The steps of BUG-10626: A and B each mark a favourite, one of them closes, a new instance shows both. The one
+		// that closes saves a cache, the one of A misses what B changed
+		for (const bool closeA : {true, false})
+		{
+			TEST_ASSERT(!settings.exists() || settings.deleteRecursively());
+
+			auto a = std::make_unique<TestPatchManager>(settings, romNames);
+			auto b = std::make_unique<TestPatchManager>(settings, romNames);
+			TEST_ASSERT(a->waitIdle() && b->waitIdle());
+
+			TEST_ASSERT(a->modifyTags({romPatch(*a, "Bass")}, favourite));
+			TEST_ASSERT(a->waitIdle());
+			TEST_ASSERT(b->modifyTags({romPatch(*b, "Lead")}, favourite));
+			TEST_ASSERT(b->waitIdle());
+
+			// B took over what A wrote when it wrote
+			TEST_ASSERT(isFavourite(romPatch(*b, "Bass")) && isFavourite(romPatch(*b, "Lead")));
+
+			(closeA ? a : b).reset();
+			TEST_ASSERT(settings.getChildFile("patchmanagerdb.cache").existsAsFile());
+
+			// the cache of A misses the favourite of B, C reads the files then. The one of B goes with them
+			TestPatchManager c(settings, romNames);
+			TEST_ASSERT(c.waitIdle());
+			TEST_ASSERT(isFavourite(romPatch(c, "Bass")) && isFavourite(romPatch(c, "Lead")));
+		}
+
+		TEST_ASSERT(settings.deleteRecursively());
+
+		const auto presets = root.getChildFile("presets");
+		TEST_ASSERT(presets.createDirectory());
+		{
+			synthLib::SysexBuffer data;
+			for (const auto& name : {"File A", "File B"})
+			{
+				const auto d = patchDump(name);
+				data.insert(data.end(), d.begin(), d.end());
+			}
+			TEST_ASSERT(presets.getChildFile("bank.syx").replaceWithData(data.data(), data.size()));
+		}
+
+		DataSource file;
+		file.type = SourceType::File;
+		file.origin = DataSourceOrigin::Manual;
+		file.name = presets.getChildFile("bank.syx").getFullPathName().toStdString();
+
+		DataSource bankKey;
+		bankKey.type = SourceType::LocalStorage;
+		bankKey.name = "Mine";
+
+		{
+			TestPatchManager a(settings, romNames);
+			TestPatchManager b(settings, romNames);
+			TEST_ASSERT(a.waitIdle() && b.waitIdle());
+
+			const std::vector<TestPatchManager*> both{&a, &b};
+
+			// what one instance changes shows up in the other one while both are open
+			TEST_ASSERT(a.modifyTags({romPatch(a, "Bass")}, favourite));
+			TEST_ASSERT(waitFor(both, [&] { return isFavourite(romPatch(b, "Bass")); }));
+
+			TEST_ASSERT(b.modifyTags({romPatch(b, "Bass")}, noFavourite));
+			TEST_ASSERT(waitFor(both, [&] { return !isFavourite(romPatch(a, "Bass")); }));
+
+			TEST_ASSERT(a.renamePatch(romPatch(a, "Pad"), "Strings"));
+			TEST_ASSERT(waitFor(both, [&] { return romPatch(b, "Strings") != nullptr; }));
+
+			TEST_ASSERT(a.addTag(TagType::Category, "Low"));
+			TEST_ASSERT(a.setTagColor(TagType::Category, "Low", 0xff00ff00));
+			TEST_ASSERT(waitFor(both, [&] { return b.getTagColor(TagType::Category, "Low") == 0xff00ff00; }));
+
+			TEST_ASSERT(a.setDataSourceMidiBankNumber(a.getDataSource(TestPatchManager::romBank()), 5));
+			TEST_ASSERT(waitFor(both, [&] { return b.getDataSource(TestPatchManager::romBank())->midiBankNumber == 5; }));
+
+			// a data source, and the favourites of its patches, which go to a json next to its file
+			a.addDataSource(file);
+			TEST_ASSERT(waitFor(both, [&] { return patchNames(b.getDataSource(file)).size() == 2; }));
+
+			TEST_ASSERT(b.modifyTags({b.findPatch(b.getDataSource(file), "File B")}, favourite));
+			TEST_ASSERT(waitFor(both, [&] { return isFavourite(a.findPatch(a.getDataSource(file), "File B")); }));
+			TEST_ASSERT(presets.getChildFile("bank.syx.json").existsAsFile());
+
+			// a user bank
+			const auto bankA = createUserBank(a, "Mine");
+			TEST_ASSERT(bankA);
+			a.copyPatchesTo(bankA, {romPatch(a, "Bass")});
+			TEST_ASSERT(waitFor(both, [&] { return patchNames(b.getDataSource(bankKey)) == std::multiset<std::string>{"Bass"}; }));
+
+			// both add a patch to it before either saw what the other one did: neither is lost
+			const auto bankB = b.getDataSource(bankKey);
+			a.copyPatchesTo(bankA, {romPatch(a, "Lead")});
+			TEST_ASSERT(a.waitIdle());
+			b.copyPatchesTo(bankB, {romPatch(b, "Strings")});
+			TEST_ASSERT(b.waitIdle());
+
+			const std::multiset<std::string> three{"Bass", "Lead", "Strings"};
+			TEST_ASSERT(patchNames(b.getDataSource(bankKey)) == three);
+			TEST_ASSERT(waitFor(both, [&] { return patchNames(a.getDataSource(bankKey)) == three; }));
+
+			// a renamed patch of the user bank, and one removed from it
+			TEST_ASSERT(b.renamePatch(b.findPatch(b.getDataSource(bankKey), "Bass"), "My Bass"));
+			TEST_ASSERT(waitFor(both, [&] { return patchNames(a.getDataSource(bankKey)) == std::multiset<std::string>{"My Bass", "Lead", "Strings"}; }));
+
+			const auto bank = a.getDataSource(bankKey);
+			a.removePatches(bank, {a.findPatch(bank, "Lead")});
+			TEST_ASSERT(waitFor(both, [&] { return patchNames(b.getDataSource(bankKey)) == std::multiset<std::string>{"My Bass", "Strings"}; }));
+
+			// nothing more to take over, neither instance writes again
+			TEST_ASSERT(a.waitIdle() && b.waitIdle());
+			const auto json = settings.getChildFile("patchmanagerdb.json");
+			const auto written = json.loadFileAsString();
+			TEST_ASSERT(!waitFor(both, [&] { return json.loadFileAsString() != written; }, 2500));
+		}
+
+		// all of it is there after a restart, from the cache of the instance that closed last, which goes with the files
+		{
+			TestPatchManager c(settings, romNames);
+			TEST_ASSERT(c.waitIdle());
+			TEST_ASSERT(c.fileLoads == 0);
+
+			TEST_ASSERT(!isFavourite(romPatch(c, "Bass")));
+			TEST_ASSERT(romPatch(c, "Strings"));
+			TEST_ASSERT(c.getTagColor(TagType::Category, "Low") == 0xff00ff00);
+			TEST_ASSERT(c.getDataSource(TestPatchManager::romBank())->midiBankNumber == 5);
+			TEST_ASSERT(isFavourite(c.findPatch(c.getDataSource(file), "File B")));
+			TEST_ASSERT(patchNames(c.getDataSource(bankKey)) == (std::multiset<std::string>{"My Bass", "Strings"}));
+		}
+
+		root.deleteRecursively();
+
+		std::cout << "  instance tests passed" << std::endl;
+	}
+
 	void testRomMidiBanks()
 	{
 		std::cout << "Testing the MIDI banks of ROM banks, per ROM..." << std::endl;
@@ -1025,7 +1333,10 @@ void testPatchManager()
 	testUserBanks();
 	testTags();
 	testSelection();
+	testContentSearch();
+	testDeviceProgramChanged();
 	testProgramChanges();
 	testShutdown();
 	testRomMidiBanks();
+	testInstances();
 }

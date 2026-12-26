@@ -6,6 +6,7 @@
 #include "microcontroller.h"
 
 #include "dspSingle.h"
+#include "arpeggiator.h"
 #include "frontpanelState.h"
 #include "synthLib/midiTypes.h"
 
@@ -26,8 +27,17 @@ constexpr uint32_t g_singleRamBankCount = 2;
 constexpr uint8_t g_arpMode = 1;
 constexpr uint8_t g_arpModeParamTI = 15;
 
-// Virus TI, page D: Switches/Arpeggiator Enable
+// Virus TI, page D: Switches/EQ Enable, Arpeggiator Enable, Delay Enable, Reverb Enable
+constexpr uint8_t g_eqEnableTI = 0x19;
 constexpr uint8_t g_arpEnableTI = 0x1a;
+constexpr uint8_t g_reverbEnableTI = 0x1c;
+
+// Global settings, the soft knobs: mode 1 and 2, global destination 1 and 2. Then the MIDI controllers of 1 and 2 on the
+// A, B and C, mode and global destination 3 on the TI
+constexpr uint8_t g_softKnobConfig = 110;
+
+// Factory settings of the A, B and C: mode Single, Clock Tempo and Effect Send, controller 1
+constexpr uint8_t g_softKnobDefaultsABC[] = {0, 0, 78, 27, 1, 1};
 
 // Up to Chord. Arp>Matrix (7, TI) modulates instead of playing notes, the firmware keeps playing that
 static bool playsNotes(const uint32_t _arpMode)
@@ -190,6 +200,15 @@ void Microcontroller::sendInitControlCommands(uint8_t _masterVolume)
 
 		m_hdi08.writeRX(initCodeDS);
 
+		// The init code switches EQ, Arpeggiator, Delay and Reverb on. Known as global settings, the editor shows them
+		// and a state saves them
+		for(auto param = g_eqEnableTI; param <= g_reverbEnableTI; ++param)
+			m_globalSettings[param] = 1;
+
+		// it sets these to zero: mode Single, no global destination
+		for(size_t i=0; i<std::size(g_softKnobDefaultsABC); ++i)
+			m_globalSettings[g_softKnobConfig + i] = 0;
+
 #if 0
 		constexpr uint8_t prts = 0x4f;
 
@@ -237,7 +256,13 @@ void Microcontroller::sendInitControlCommands(uint8_t _masterVolume)
 		sendPreset(0, words, true);
 #endif
 	}
-//	else
+	else
+	{
+		// the microcontroller works with these, the DSP does not know them
+		for(size_t i=0; i<std::size(g_softKnobDefaultsABC); ++i)
+			m_globalSettings[g_softKnobConfig + i] = g_softKnobDefaultsABC[i];
+	}
+
 	{
 		sendControlCommand(MIDI_CLOCK_RX, 0x1);				// Enable MIDI clock receive
 		sendControlCommand(GLOBAL_CHANNEL, 0x0);			// Set global midi channel to 0
@@ -266,10 +291,12 @@ void Microcontroller::writeHostBitsWithWait(const uint8_t flag0, const uint8_t f
 
 bool Microcontroller::sendPreset(const uint8_t program, const TPreset& preset, const bool isMulti)
 {
-	if(!isMulti && !isValid(preset))
+	if(!isMulti && !isValid(preset, false))
 		return false;
 
 	std::lock_guard lock(m_mutex);
+
+	m_firmwareArpDirty = true;
 
 	if(isMulti)
 	{
@@ -334,7 +361,7 @@ bool Microcontroller::sendPreset(const uint8_t program, const TPreset& preset, c
 				++it;
 		}
 
-		m_pendingPresetWrites.emplace_back(SPendingPresetWrite{program, isMulti, preset});
+		m_pendingPresetWrites.emplace_back(SPendingPresetWrite{program, isMulti});
 
 		return true;
 	}
@@ -355,9 +382,12 @@ bool Microcontroller::sendPreset(const uint8_t program, const TPreset& preset, c
 	{
 		// The C++ arpeggiator plays the patch's arpeggio, the firmware must not
 		auto single = preset;
-		single[128 + g_arpMode] = firmwareArpMode(PAGE_B, g_arpMode, single[128 + g_arpMode]);
+		single[128 + g_arpMode] = firmwareArpMode(program, PAGE_B, g_arpMode, single[128 + g_arpMode]);
 		if(m_rom.isTIFamily())
-			single[128 + g_arpModeParamTI] = firmwareArpMode(PAGE_B, g_arpModeParamTI, single[128 + g_arpModeParamTI]);
+		{
+			const auto ti = single[128 + g_arpModeParamTI];
+			single[128 + g_arpModeParamTI] = firmwareArpMode(program, PAGE_B, g_arpModeParamTI, ti);
+		}
 		m_hdi08.writeRX(presetToDSPWords(single, false));
 	}
 
@@ -439,19 +469,87 @@ void Microcontroller::useCppArpeggiator()
 
 	m_cppArpeggiator = true;
 
-	// The patches that are loaded already play their arpeggiator until it is switched off, see send()
-	const auto param = m_rom.isTIFamily() ? g_arpModeParamTI : g_arpMode;
-	send(PAGE_B, SINGLE, param, m_singleEditBuffer[128 + g_arpMode]);
-	for(uint8_t p=0; p<getPartCount(); ++p)
-		send(PAGE_B, p, param, m_singleEditBuffers[p][128 + g_arpMode]);
+	// The patches that are loaded already play their arpeggiator in the firmware until it is switched off. All count as
+	// changed: what plays gets Arp Mode now, the rest once it plays, see updateFirmwareArpeggiatorParts()
+	m_firmwareArpParts = ~getFirmwareArpeggiatorParts();
+	updateFirmwareArpeggiatorParts();
 }
 
-uint8_t Microcontroller::firmwareArpMode(const Page _page, const uint8_t _param, const uint8_t _value) const
+uint8_t Microcontroller::firmwareArpMode(const uint8_t _part, const Page _page, const uint8_t _param,
+	const uint8_t _value) const
 {
 	if(!m_cppArpeggiator || _page != PAGE_B || (_param != g_arpMode && (_param != g_arpModeParamTI || !m_rom.isTIFamily())))
 		return _value;
 
-	return playsNotes(_value) ? 0 : _value;
+	return playsNotes(_value) && !usesFirmwareArpeggiator(_part) ? 0 : _value;
+}
+
+uint8_t Microcontroller::arpeggiatorPart(const uint8_t _part) const
+{
+	// in single mode the editor addresses the single as part 0
+	return m_globalSettings[PLAY_MODE] == PlayModeSingle && _part == 0 ? static_cast<uint8_t>(SINGLE) : _part;
+}
+
+bool Microcontroller::usesFirmwareArpeggiator(const uint8_t _part) const
+{
+	const auto isTI = m_rom.isTIFamily();
+
+	if(_part >= getPartCount())
+		return Arpeggiator::needsFirmware(m_singleEditBuffer, isTI);
+
+	if(Arpeggiator::needsFirmware(m_singleEditBuffers[_part], isTI))
+		return true;
+
+	// The C++ arpeggiator plays one arpeggio per MIDI channel, to every part on it, the firmware one per part. A part
+	// that shares its channel with another enabled one keeps the firmware's (BUG-10629)
+	const auto channel = getPartMidiChannel(_part);
+
+	for(uint8_t p=0; p<getPartCount(); ++p)
+	{
+		const auto enabled = (m_multiEditBuffer[MD_PART_STATE + p] & (1 << MD_PART_ENABLE)) != 0;
+		if(p != _part && enabled && getPartMidiChannel(p) == channel)
+			return true;
+	}
+	return false;
+}
+
+uint32_t Microcontroller::getFirmwareArpeggiatorParts() const
+{
+	// a bit per part, the single of single mode above them
+	uint32_t parts = usesFirmwareArpeggiator(SINGLE) ? 1u << 16 : 0;
+
+	for(uint8_t p=0; p<getPartCount(); ++p)
+	{
+		if(usesFirmwareArpeggiator(p))
+			parts |= 1u << p;
+	}
+	return parts;
+}
+
+void Microcontroller::updateFirmwareArpeggiatorParts()
+{
+	if(!m_cppArpeggiator)
+		return;
+
+	// Only what plays now gets Arp Mode: the single in single mode, where part 0 would address it as well, the parts in
+	// multi mode. The others keep what they got, until they play again
+	const uint32_t playing = m_globalSettings[PLAY_MODE] == PlayModeSingle ? 1u << 16 : (1u << getPartCount()) - 1;
+
+	const auto parts = getFirmwareArpeggiatorParts() & playing;
+	const auto changed = (parts ^ m_firmwareArpParts) & playing;
+	m_firmwareArpParts = (m_firmwareArpParts & ~playing) | parts;
+
+	const auto isTI = m_rom.isTIFamily();
+	const auto param = isTI ? g_arpModeParamTI : g_arpMode;
+
+	if(changed & (1u << 16))
+		send(PAGE_B, SINGLE, param, Arpeggiator::getArpMode(m_singleEditBuffer, isTI));
+
+	for(uint8_t p=0; p<getPartCount(); ++p)
+	{
+		if(changed & (1u << p))
+			send(PAGE_B, p, param, Arpeggiator::getArpMode(m_singleEditBuffers[p], isTI));
+	}
 }
 
 void Microcontroller::getArpeggiatorSingles(std::array<const TPreset*, 16>& _singles) const
@@ -460,31 +558,27 @@ void Microcontroller::getArpeggiatorSingles(std::array<const TPreset*, 16>& _sin
 
 	_singles.fill(nullptr);
 
-	// The TI's firmware plays no arpeggio with the switch off. Unknown is on, the firmware is started with it on
+	// The TI's firmware plays no arpeggio with the switch off
 	if(m_rom.isTIFamily() && m_globalSettings[g_arpEnableTI] == 0)
 		return;
 
 	if(m_globalSettings[PLAY_MODE] == PlayModeSingle)
 	{
 		const auto channel = m_globalSettings[GLOBAL_CHANNEL];
-		if(channel < _singles.size())
+		if(channel < _singles.size() && !usesFirmwareArpeggiator(SINGLE))
 			_singles[channel] = &m_singleEditBuffer;
 		return;
 	}
 
-	// Several parts can listen on one channel, but there is only one arpeggio per channel: the parts share it
+	// a part that shares its channel keeps the firmware's arpeggiator, so a channel has one part here at most
 	for(uint8_t p=0; p<getPartCount(); ++p)
 	{
-		if(!(m_multiEditBuffer[MD_PART_STATE + p] & (1 << MD_PART_ENABLE)))
+		if(!(m_multiEditBuffer[MD_PART_STATE + p] & (1 << MD_PART_ENABLE)) || usesFirmwareArpeggiator(p))
 			continue;
 
 		const auto channel = getPartMidiChannel(p);
-		if(channel >= _singles.size())
-			continue;
-
-		auto& single = _singles[channel];
-		if(!single || ((*single)[128 + g_arpMode] == 0 && m_singleEditBuffers[p][128 + g_arpMode] != 0))
-			single = &m_singleEditBuffers[p];
+		if(channel < _singles.size())
+			_singles[channel] = &m_singleEditBuffers[p];
 	}
 }
 
@@ -508,16 +602,36 @@ bool Microcontroller::send(const Page _page, const uint8_t _part, const uint8_t 
 		if(m_globalSettings[_param] == _value)
 			return true;
 		m_globalSettings[_param] = _value;
+		m_firmwareArpDirty = true;	// the play mode for example
 	}
 
 	writeHostBitsWithWait(0,1);
 
 	TWord buf[] = {0xf4f400, 0x0};
 	buf[0] = buf[0] | _page;
-	buf[1] = (_part << 16) | (_param << 8) | firmwareArpMode(_page, _param, _value);
+	buf[1] = (_part << 16) | (_param << 8) | firmwareArpMode(arpeggiatorPart(_part), _page, _param, _value);
 	m_hdi08.writeRX(buf, 2);
 
 //	LOG("Send command, page " << (int)_page << ", part " << (int)_part << ", param " << (int)_param << ", value " << (int)_value);
+
+	return true;
+}
+
+bool Microcontroller::sendParameterChange(const Page _page, const uint8_t _part, const uint8_t _param, const uint8_t _value)
+{
+	// The TI's USB controller passes a parameter change to the OS as the SysEx it is, which the OS parses itself and
+	// takes as an edit of the host's. Sent as a command (send()), the OS takes it as an edit on its front panel and
+	// reports it on the panel cable, as SysEx where the page has no controllers (EMU-271). In the MIDI queue it also
+	// keeps its place between the notes
+	std::lock_guard lock(m_mutex);
+
+	SMidiEvent ev(MidiEventSource::Internal);
+	const auto value = firmwareArpMode(arpeggiatorPart(_part), _page, _param, _value);
+	ev.sysex = {M_STARTOFSYSEX, 0x00, 0x20, 0x33, 0x01, OMNI_DEVICE_ID, static_cast<uint8_t>(_page), _part, _param, value,
+		M_ENDOFSYSEX};
+
+	for (auto& midiQueue : m_midiQueues)
+		midiQueue.add(ev);
 
 	return true;
 }
@@ -609,7 +723,8 @@ bool Microcontroller::processMIDI(const SMidiEvent& _ev, FrontpanelState* _fpSta
 	const auto* ev = &_ev;
 	SMidiEvent arpOff;
 
-	if(status == M_POLYPRESSURE && isPolyPressureForPageBEnabled() && firmwareArpMode(PAGE_B, _ev.b, _ev.c) != _ev.c)
+	if(status == M_POLYPRESSURE && isPolyPressureForPageBEnabled() &&
+		firmwareArpMode(singleMode ? SINGLE : channel, PAGE_B, _ev.b, _ev.c) != _ev.c)
 	{
 		arpOff = _ev;
 		arpOff.c = 0;
@@ -667,7 +782,7 @@ bool Microcontroller::sendSysex(const synthLib::SysexBuffer& _data, std::vector<
 
 	auto buildPresetResponse = [&](const uint8_t _type, const BankNumber _bank, const uint8_t _program, const TPreset& _dump)
 	{
-		if(!isValid(_dump))
+		if(!isValid(_dump, _type == DUMP_MULTI))
 			return;
 
 		SMidiEvent ev(MidiEventSource::Device);
@@ -789,7 +904,7 @@ bool Microcontroller::sendSysex(const synthLib::SysexBuffer& _data, std::vector<
 		const uint8_t channel = _part == SINGLE ? 0 : _part;
 
 		for (const auto cc : g_pageA)	 _responses.emplace_back(MidiEventSource::Device, M_CONTROLCHANGE + channel, cc, single[cc], 0);
-		for (const auto cc : g_pageB)	 _responses.emplace_back(MidiEventSource::Device, M_POLYPRESSURE, cc, single[cc + 128], 0);
+		for (const auto cc : g_pageB)	 _responses.emplace_back(MidiEventSource::Device, M_POLYPRESSURE + channel, cc, single[cc + 128], 0);
 	};
 
 	auto enqueue = [&]
@@ -985,6 +1100,9 @@ bool Microcontroller::sendSysex(const synthLib::SysexBuffer& _data, std::vector<
 						applyToSingleEditBuffer(page, SINGLE, param, value);
 					}
 				}
+
+				if(m_rom.isTIFamily() && page != globalSettingsPage())
+					return sendParameterChange(page, part, param, value);
 
 				return send(page, part, param, value);
 			}
@@ -1232,6 +1350,14 @@ void Microcontroller::process()
 	// read, while the audio thread waits for its audio. The echoes of a burst of parameter changes filled it in one block
 	processHdi08Tx(m_dspMidiOutput);
 
+	// Which parts keep the firmware's arpeggiator changes with patches, channels and the play mode. The parts that
+	// moved get Arp Mode again, but not while a preset is on its way, the DSP answers it with the upgraded one
+	if(m_firmwareArpDirty && !m_loadingState && !presetWriteInProgress())
+	{
+		m_firmwareArpDirty = false;
+		updateFirmwareArpeggiatorParts();
+	}
+
 	if(m_loadingState || m_pendingPresetWrites.empty() || !m_hdi08.rxEmpty() || waitingForPresetReceiveConfirmation())
 		return;
 
@@ -1240,7 +1366,12 @@ void Microcontroller::process()
 
 	LOG("Dequeuing pending preset: " << (preset.isMulti ? "Multi" : "Single") << " program " << static_cast<int>(preset.program) << " (remaining=" << m_pendingPresetWrites.size() << ")");
 
-	sendPreset(preset.program, preset.data, preset.isMulti);
+	// The edit buffer, which sendPreset() set when it queued the preset. A parameter change that a state restore applies
+	// behind its presets changed it since, and would be lost with a copy taken then (BUG-10568). Any other one waits in
+	// m_pendingInput until the queue is empty
+	const auto& data = preset.isMulti ? m_multiEditBuffer : preset.program == SINGLE ? m_singleEditBuffer : m_singleEditBuffers[preset.program];
+
+	sendPreset(preset.program, data, preset.isMulti);
 }
 
 bool Microcontroller::getState(std::vector<unsigned char>& _state, const StateType _type)
@@ -1381,9 +1512,16 @@ void Microcontroller::readMidiOut(std::vector<synthLib::SMidiEvent>& _midiOut)
 			const auto& input = pending[count];
 
 			if (input.ev.sysex.empty())
+			{
 				processMIDI(input.ev, input.fpState);
+			}
 			else
+			{
+				// a request answered late is still a reply, like those synthLib::Device::process() marks
+				const auto first = _midiOut.size();
 				sendSysex(input.ev.sysex, _midiOut, input.ev.source);
+				markReplies(_midiOut, first, input.ev.source);
+			}
 		}
 
 		m_pendingInput.insert(m_pendingInput.begin(), std::make_move_iterator(pending.begin() + static_cast<ptrdiff_t>(count)), std::make_move_iterator(pending.end()));
@@ -1470,6 +1608,9 @@ void Microcontroller::applyToSingleEditBuffer(const Page _page, const uint8_t _p
 	// parameter 1, and loads it from there. Without the copy, a changed Arp Mode was gone once the patch was loaded again
 	if(m_rom.isTIFamily() && _page == PAGE_B && _param == g_arpModeParamTI)
 		applyToSingleEditBuffer(single, PAGE_B, g_arpMode, _value);
+
+	// the patch may start or stop using the arpeggiator in its modulation matrix
+	m_firmwareArpDirty = true;
 }
 
 void Microcontroller::applyToSingleEditBuffer(TPreset& _single, const Page _page, const uint8_t _param, const uint8_t _value)
@@ -1530,8 +1671,18 @@ void Microcontroller::applyToMultiEditBuffer(const Page _page, const uint8_t _pa
 			const auto idx = MD_PART_MIDI_CHANNEL + ((_param-PART_MIDI_CHANNEL)*16) + _part;
 			m_multiEditBuffer[idx] = _value;
 		}
+		else if (_param >= PART_ENABLE && _param <= PART_PROG_CHANGE_ENABLE && _param != PURE_TUNING)
+		{
+			// the part's switches are the bits of its state byte, in the order of their parameters
+			const auto bit = 1 << (_param - PART_ENABLE);
+			auto& state = m_multiEditBuffer[MD_PART_STATE + _part];
+			state = static_cast<uint8_t>(_value ? (state | bit) : (state & ~bit));
+		}
 		break;
 	}
+
+	// a part's channel or enable decides whether it shares its channel
+	m_firmwareArpDirty = true;
 }
 
 Page Microcontroller::globalSettingsPage() const
@@ -1606,11 +1757,12 @@ void Microcontroller::receiveUpgradedPreset()
 		auto& single = m_sentPresetProgram == SINGLE ? m_singleEditBuffer : m_singleEditBuffers[m_sentPresetProgram];
 
 		// The firmware got the arpeggiator switched off, see sendPreset(). The TI copies page B 1 to 15 when it upgrades
-		const auto arpMode = single[128 + g_arpMode];
+		const auto arpMode = Arpeggiator::getArpMode(single, m_rom.isTIFamily());
+		const auto switchedOff = firmwareArpMode(m_sentPresetProgram, PAGE_B, g_arpMode, arpMode) != arpMode;
 
 		copyTo(single);
 
-		if(firmwareArpMode(PAGE_B, g_arpMode, arpMode) != arpMode)
+		if(switchedOff)
 		{
 			single[128 + g_arpMode] = arpMode;
 			if(m_rom.isTIFamily())
@@ -1619,9 +1771,12 @@ void Microcontroller::receiveUpgradedPreset()
 	}
 }
 
-bool Microcontroller::isValid(const TPreset& _preset)
+bool Microcontroller::isValid(const TPreset& _preset, const bool _isMulti)
 {
-	return _preset[240] >= 32 && _preset[240] <= 127;
+	// the first character of the name, see ROMFile::getSingleName/getMultiName. Byte 240 of a multi is the Part State of
+	// its first part, which dropped multis from a saved state (BUG-10568)
+	const auto c = _preset[_isMulti ? 4 : 240];
+	return c >= 32 && c <= 127;
 }
 
 SysexBuffer Microcontroller::createSingleDump(const ROMFile& _rom, const BankNumber _bank, const uint8_t _program, const TPreset& _preset, const uint8_t _deviceId)

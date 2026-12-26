@@ -23,7 +23,13 @@ namespace synthLib
 
 	bool MidiRateLimiter::setRateLimit(const float _bytesPerSecond)
 	{
-		m_bytesPerSecond = _bytesPerSecond;
+		return setRateLimit(_bytesPerSecond, _bytesPerSecond);
+	}
+
+	bool MidiRateLimiter::setRateLimit(const float _sysexBytesPerSecond, const float _nonSysexBytesPerSecond)
+	{
+		m_bytesPerSecondSysex = _sysexBytesPerSecond;
+		m_bytesPerSecondNonSysex = _nonSysexBytesPerSecond;
 		return true;
 	}
 
@@ -34,7 +40,8 @@ namespace synthLib
 
 	void MidiRateLimiter::disableRateLimit()
 	{
-		m_bytesPerSecond = 0.0f;
+		m_bytesPerSecondSysex = 0.0f;
+		m_bytesPerSecondNonSysex = 0.0f;
 	}
 
 	void MidiRateLimiter::write(SMidiEvent&& _event)
@@ -67,6 +74,43 @@ namespace synthLib
 		}
 
 		return purged;
+	}
+
+	bool MidiRateLimiter::writeSuperseding(SMidiEvent&& _event, const std::function<bool(const SMidiEvent&)>& _supersedes,
+		const std::function<bool(const SMidiEvent&)>& _conflicts)
+	{
+		if (_event.sysex.empty() || (m_sysexFilter && !m_sysexFilter(_event.sysex)) ||
+			(isTransportBound(_event) && _event.transportGeneration < m_transportGeneration))
+		{
+			write(std::move(_event));
+			return false;
+		}
+
+		// write() queues SysEx here
+		auto& queue = m_preserveEventOrder ? m_pendingRealtime : m_pendingSysex;
+
+		const auto isSuperseded = [&](const SMidiEvent& _e) { return !_e.sysex.empty() && _supersedes(_e); };
+
+		const auto place = std::find_if(queue.begin(), queue.end(), isSuperseded);
+
+		const bool conflict = place != queue.end() && std::any_of(std::next(place), queue.end(), [&](const SMidiEvent& _e)
+		{
+			return !_e.sysex.empty() && !isSuperseded(_e) && _conflicts(_e);
+		});
+
+		if (place == queue.end() || conflict)
+		{
+			purgePendingSysex(_supersedes);
+			write(std::move(_event));
+			return false;
+		}
+
+		*place = std::move(_event);
+
+		// anything further it supersedes is obsolete, too
+		const auto first = std::next(place);
+		queue.erase(std::remove_if(first, queue.end(), isSuperseded), queue.end());
+		return true;
 	}
 
 	void MidiRateLimiter::transportDiscontinuity(const uint32_t _generation)
@@ -143,14 +187,18 @@ namespace synthLib
 		if (m_remainingSysexPause > 0.0f)
 			m_remainingSysexPause = std::max(0.0f, m_remainingSysexPause - m_samplerateInv);
 
-		if (m_bytesPerSecond <= 0.0f || m_samplerate <= 0.0f)
+		if (m_samplerate <= 0.0f || (m_bytesPerSecondSysex <= 0.0f && m_bytesPerSecondNonSysex <= 0.0f))
 		{
 			// No rate limit: drain both the byte-level message in flight and the
 			// event-level queues introduced for running status/transport control.
 			do
 			{
 				while (!m_pendingBytes.empty())
+				{
+					if (m_pendingBytes.front() == 0xf0 && !currentSysexReady())
+						return;
 					sendByte();
+				}
 				if(m_remainingResetPause > 0.0f)
 					return;
 			}
@@ -168,13 +216,24 @@ namespace synthLib
 		if (m_pendingBytes.empty())
 			return;
 
-		// if the next byte is a sysex start, we might need to pause first
-		auto b = m_pendingBytes.front();
+		// Sysex and non-sysex traffic have independent rate limits; pick the one for the bytes
+		// currently queued. A rate <= 0 means no limit for that category.
+		const float bytesPerSecond = m_currentIsSysex ? m_bytesPerSecondSysex : m_bytesPerSecondNonSysex;
 
-		if (b == 0xf0 && m_remainingSysexPause > 0.0f)
+		if (bytesPerSecond <= 0.0f)
+		{
+			while (!m_pendingBytes.empty())
+				sendByte();
+			return;
+		}
+
+		// if the next byte is a sysex start, we might need to pause first
+		const auto b = m_pendingBytes.front();
+
+		if (b == 0xf0 && (m_remainingSysexPause > 0.0f || !currentSysexReady()))
 			return;
 
-		m_remainingBytes += m_bytesPerSecond * m_samplerateInv;
+		m_remainingBytes += bytesPerSecond * m_samplerateInv;
 
 		while (m_remainingBytes >= 1.0f && !m_pendingBytes.empty())
 		{
@@ -187,9 +246,9 @@ namespace synthLib
 	// for. Returns false when there was nothing to start.
 	bool MidiRateLimiter::popNextEvent()
 	{
-		auto* queue = !m_pendingRealtime.empty() ? &m_pendingRealtime
-		            : !m_pendingSysex.empty()    ? &m_pendingSysex
-		                                         : nullptr;
+		auto* queue = !m_pendingRealtime.empty()                                ? &m_pendingRealtime
+		            : !m_pendingSysex.empty() && sysexReady(m_pendingSysex.front()) ? &m_pendingSysex
+		                                                                        : nullptr;
 		if (!queue)
 			return false;
 
@@ -206,10 +265,11 @@ namespace synthLib
 		m_currentObsolete = false;
 		const auto& event = *m_currentEvent;
 
+		m_currentIsSysex = !event.sysex.empty();
+
 		if (!event.sysex.empty())
 		{
 			m_pendingBytes.insert(m_pendingBytes.end(), event.sysex.begin(), event.sysex.end());
-			m_currentSysexLength = static_cast<uint32_t>(event.sysex.size());
 		}
 		else
 		{
@@ -225,6 +285,16 @@ namespace synthLib
 			completeCurrentEvent();
 	}
 
+	size_t MidiRateLimiter::pendingSysexBytes() const
+	{
+		// Bytes of the message currently being clocked out (only if that message is sysex) plus everything
+		// still queued behind it.
+		size_t n = m_currentIsSysex ? m_pendingBytes.size() : 0;
+		for (const auto& e : m_pendingSysex)
+			n += e.sysex.size();
+		return n;
+	}
+
 	void MidiRateLimiter::setSysexPause(const float _seconds)
 	{
 		m_sysexPause = _seconds;
@@ -233,6 +303,16 @@ namespace synthLib
 	void MidiRateLimiter::setSysexPauseLengthThreshold(uint32_t _size)
 	{
 		m_sysexPauseLengthThreshold = _size;
+	}
+
+	void MidiRateLimiter::setStartupDelay(const float _seconds)
+	{
+		m_remainingResetPause = std::max(0.0f, _seconds);
+	}
+
+	void MidiRateLimiter::setSysexMinimumGap(const float _seconds)
+	{
+		m_sysexMinGap = _seconds;
 	}
 
 	void MidiRateLimiter::sendByte()
@@ -262,6 +342,7 @@ namespace synthLib
 				m_sendingSysex = false;
 				if (m_currentSysexLength > m_sysexPauseLengthThreshold)
 					m_remainingSysexPause = m_sysexPause;
+				m_remainingSysexPause = std::max(m_remainingSysexPause, m_sysexMinGap);
 				m_currentSysexLength = 0;
 			}
 		}

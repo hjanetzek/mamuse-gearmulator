@@ -37,9 +37,12 @@ Add a `<script>` block in your RML file's `<head>` section:
 | Global | Type | Description |
 |--------|------|-------------|
 | `document` | ElementDocument | The current RML document. Available in `<script>` blocks and event handlers. |
+| `controls` | table | Dynamic parameter binding, combo choices, tab selection and one-shot redraws. |
 | `params` | table | Parameter API for reading/writing synth parameters and subscribing to changes. |
-| `midi` | table | Live note on/off events. |
+| `midi` | table | Live note on/off events, the current pitch bend and channel pressure. |
 | `audio` | table | Levels of the output channels, for meters. |
+| `leds` | table | Front panel LEDs of the emulated device. |
+| `rom` | table | The ROMs the product can switch between, the selected one, and switching. |
 | `Log` | table | RmlUi logging. Use `Log.Message(Log.logtype.info, "message")`. |
 | `rmlui` | table | RmlUi core API (contexts, font loading, etc.). |
 
@@ -148,6 +151,28 @@ A region that is not known raises a Lua error. Some regions combine others, such
 locking it locks the parameters of its subregions, but `isRegionLocked("filterA")` stays false,
 the same way the menu shows it.
 
+## Dynamic controls (`controls`)
+
+Keep a fixed parameter on the RML element with `param="..."`. When a control edits a different parameter after a selection change, rebind it from Lua. The framework handles gestures, host automation, MIDI Learn, reset and fine drag.
+
+```lua
+function controls.onReady()
+    controls.options("note", {"36", "37", "38"})
+    controls.bind("pitch", "Note36Pitch", 0)
+    document:GetElementById("note"):AddEventListener("change", function(ev)
+        local note = 36 + math.floor(ev.parameters.value)
+        controls.bind("pitch", "Note"..note.."Pitch", 0)
+    end)
+end
+```
+
+- `controls.onReady(nowMs)` runs once before the first update with a loaded document. Install listeners here. The first layout may still be pending.
+- `controls.bind(id, parameter[, part])` replaces the binding on a control in the main document. Parts start at zero. Omitting the part follows the current part. Set the element's `parammin` and `parammax` attributes before binding to narrow a gesture range.
+- `controls.options(id, entries)` fills a combo. Plain strings have values starting at zero. Use pairs such as `{{"Off", 0}, {"Card A", 5}}` for sparse values. Changing a bound list preserves the parameter range, including values absent from the list.
+- `controls.selectTab(id)` selects the framework tab containing the specified element and returns whether selection succeeded.
+
+Use `controls.requestFrame()` for intermittent changes. Define `controls.onFrame(nowMs)` to apply pending DOM changes before the next update. Multiple immediate requests share a callback. A positive integer delay in milliseconds schedules a one-shot wakeup. The earliest pending deadline wins. Request another frame from the callback if work remains. For a continuous animation, see frame events below.
+
 ## Frame Events (Animation)
 
 Anything that has to keep moving on its own - an oscilloscope, a VU meter, a scrolling
@@ -227,6 +252,54 @@ can touch the DOM directly. A skin that registers no note callbacks costs nothin
 Only note on and note off are reported. Control changes, pitch bend and aftertouch are not,
 because a mod wheel or an automation lane produces them by the thousand and a skin cannot keep
 up with that on the UI thread.
+
+### Pitch Bend and Channel Pressure
+
+Pitch bend and channel pressure are not reported either, but their current value can be read at
+any time, typically from a frame event:
+
+```lua
+function onFrame(event)
+  local bend = midi.getPitchBend(1)              -- channel 1: -8192 to 8191, 0 is the centre
+  local pressure = midi.getChannelPressure(1)    -- channel 1: 0-127
+
+  document:GetElementById("wheel").style.top = tostring(100 - bend / 8192 * 80) .. "dp"
+end
+```
+
+Both hold the last value received on that channel, from the host, a connected controller or the
+plugin's own editor, the same sources the note callbacks see. A Reset All Controllers message
+(controller 121) returns both to 0. Channels count from 1 to 16; any other channel returns `nil`.
+
+They are kept per MIDI channel, not per part. To follow a part, read the MIDI channel it listens
+on from its parameters. Poly pressure (per note) is not tracked. Reading them is cheap enough to
+do every frame.
+
+## Front Panel LEDs (`leds`)
+
+The LEDs of the emulated device, as the firmware drives them:
+
+```lua
+function onFrame(event)
+  local lfo1 = leds.get("lfo1")   -- 0 is off, 1 fully lit, nil if the device has no such LED
+  if lfo1 then
+    document:GetElementById("myLed").style.opacity = tostring(lfo1 ^ 0.2)
+  end
+end
+```
+
+The value is linear, the share of time the LED is lit. The LEDs the plugin draws itself show
+`value ^ 0.2`, which looks closer to the hardware; raise to that power to match them.
+
+| Product | LEDs |
+|---------|------|
+| Osirus | `lfo1`, `lfo2` (the LFO 2/3 LED) |
+| OsTIrus, Virus TI / TI2 | `lfo1`, `lfo2`, `lfo3`, `logo` |
+| OsTIrus, Virus TI Snow | `logo` (it pulses with the tempo) |
+
+An LFO LED follows the LFO's waveform and rate, which makes it a cheap way to animate something in
+time with an LFO. The value is updated once per audio block. Products not listed have no LEDs
+here yet and return `nil` for every name.
 
 ## Output Levels (`audio`)
 
@@ -316,6 +389,59 @@ skinvars.remove("theme", "global")
 
 Global variables are stored one per key in the plugin's config XML, prefixed `skinvar_`, and
 written as soon as they change.
+
+## ROM Selection (`rom`)
+
+The ROMs a product can switch between, the same list the ROM selector of the stock skins shows:
+
+```lua
+for i, name in ipairs(rom.getNames()) do       -- the index of a ROM is i - 1
+  Log.Message(Log.logtype.info, (i - 1) .. ": " .. name)
+end
+
+local name, index = rom.getSelected()          -- the running ROM, index 0-based, nil if there is no list
+```
+
+`rom.select` switches to another ROM, given by its name or its index:
+
+```lua
+local ok = rom.select("firmware (TI2)")        -- as getNames() lists it, or rom.select(1)
+```
+
+The device starts again with the new ROM, with the current patches, so this takes a moment.
+`select` returns false if there is no such ROM or the device does not start with it; the
+previous ROM keeps running then.
+
+### Reacting to changes
+
+```lua
+local id = rom.onChange(function(name, index)
+  document:GetElementById("romName").inner_rml = name
+end)
+
+rom.removeListener(id)
+```
+
+The callback runs whenever another ROM gets selected: from the ROM selector, from `rom.select`,
+or because the host loaded a project that uses another one. It also runs when Reboot Device found
+new ROMs, with the list grown and the selection unchanged. It does not run for the ROM that is
+selected when it is registered; read that one with `rom.getSelected()`.
+
+The selected ROM is saved with the project, per instance, so a skin does not have to store it.
+To remember something across instances, such as the ROM a skin should offer first, keep its name
+in a global skin variable:
+
+```lua
+rom.onChange(function(name)
+  skinvars.set("lastRom", name, "global")
+end)
+```
+
+| Product | ROMs |
+|---------|------|
+| Osirus, OsTIrus | every Virus ROM found, named by file and model, such as `firmware (TI2)` |
+| JE-8086 | every JP-8000 and JP-8080 ROM found |
+| Nodal Red 2x, Vavra, Xenia | none, they run the one ROM they find: `getNames()` is empty, `getSelected()` is nil, `select` returns false and the callback never runs |
 
 ## DOM Manipulation
 

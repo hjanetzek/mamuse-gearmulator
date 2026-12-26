@@ -107,10 +107,10 @@ void EditorWindow::resized()
 	if (!m_state.resizeEditor(w,h))
 		return;
 
-	// Any size that is too small ends up at the minimum, and hosts, window managers and display changes ask for those
-	// without the user doing anything. A size at the minimum therefore says nothing about the scale the user wants,
-	// and remembering it opened every later window at the minimum.
-	if (!isMinimumSize(w, h))
+	// Any size that is too small or too large ends up at the minimum or the maximum, and hosts, window managers and
+	// display changes ask for those without the user doing anything. Such a size therefore says nothing about the scale
+	// the user wants, and remembering it opened every later window at that size.
+	if (!isMinimumSize(w, h) && !isMaximumSize(w, h))
 	{
 		const auto percent = 100.f * m_skinScale / m_state.getRootScale();
 		m_config.setValue("scale", percent);
@@ -199,6 +199,11 @@ bool EditorWindow::isMinimumSize(const int _width, const int _height) const
 	return _width <= m_sizeConstrainer.getMinimumWidth() || _height <= m_sizeConstrainer.getMinimumHeight();
 }
 
+bool EditorWindow::isMaximumSize(const int _width, const int _height) const
+{
+	return _width >= m_sizeConstrainer.getMaximumWidth() || _height >= m_sizeConstrainer.getMaximumHeight();
+}
+
 void EditorWindow::setUiRoot(juce::Component* _component)
 {
 	removeAllChildren();
@@ -210,8 +215,11 @@ void EditorWindow::setUiRoot(juce::Component* _component)
 	if(!m_state.getWidth() || !m_state.getHeight())
 		return;
 
-	// versions before this one did save the minimum, and a config that holds it would keep every window at the minimum
+	// versions before this one did save the minimum, and a config that holds it would keep every window at the minimum.
+	// They saved the maximum too, up to 1600% for a skin with a small root scale, more than any scale the user can pick
 	auto scale = static_cast<float>(m_config.getDoubleValue("scale", 100));
+	if (scale > static_cast<float>(g_guiScales.back()))
+		scale = 100.0f;
 
 	if (isFreeWindowMode())
 	{
@@ -244,8 +252,17 @@ void EditorWindow::setUiRoot(juce::Component* _component)
 	// a skin in the fixed window mode keeps the window at its size at the GUI scale
 	const auto* rml = getRmlComponent();
 	const bool fixed = rml && rml->isFixedWindowMode();
-	setResizable(!fixed, !fixed);
+
 	setConstrainer(fixed ? nullptr : &m_sizeConstrainer);
+
+	// Only the corner resizes a window with a fixed aspect ratio (BUG-10269). Once the host may resize it, a drag of any
+	// edge leaves the aspect ratio to the plugin format: each format and host resolves it in its own way, several of
+	// them wrong. The corner goes through our constrainer in all of them. The free window mode takes any size the host
+	// asks for. Called after setConstrainer(), which lets the host resize again.
+	if (fixed)
+		setResizable(false, false);
+	else
+		setResizable(isFreeWindowMode(), true);
 }
 
 void EditorWindow::updateSizeConstrainer()
@@ -253,7 +270,9 @@ void EditorWindow::updateSizeConstrainer()
 	if (!isFreeWindowMode())
 	{
 		m_sizeConstrainer.setMinimumSize(m_state.getWidth() / 10, m_state.getHeight() / 10);
-		m_sizeConstrainer.setMaximumSize(m_state.getWidth() * 4, m_state.getHeight() * 4);
+		// the largest scale offered. Four times the skin's size was 800% for a root scale of 0.5, 1600% for 0.25
+		const auto max = getSizeForScale(static_cast<float>(g_guiScales.back()));
+		m_sizeConstrainer.setMaximumSize(max.x, max.y);
 
 		m_sizeConstrainer.setFixedAspectRatio(static_cast<double>(m_state.getWidth()) / static_cast<double>(m_state.getHeight()));
 		return;

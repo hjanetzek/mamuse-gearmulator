@@ -1,5 +1,8 @@
 #include "midiports.h"
 
+#include <chrono>
+#include <set>
+
 #include "processor.h"
 
 #include "dsp56kBase/threadtools.h"
@@ -10,14 +13,85 @@
 
 namespace pluginLib
 {
+	namespace
+	{
+		// The instances that reopen their ports when the system's MIDI devices change. The change arrives on the message
+		// thread, a host may delete a plugin on another one: the destructor waits for a change that is handled
+		std::mutex g_instancesMutex;
+		std::set<MidiPorts*> g_instances;
+
+		// One for all instances, made on the message thread. Never deleted: JUCE's broadcaster is a static of its own,
+		// which of the two goes first at unload is unknown. JUCE reports a change only if the device lists differ, a
+		// device that comes back fast with its ports in the same order goes unnoticed
+		juce::MidiDeviceListConnection* g_deviceListConnection = nullptr;
+
+		// where a device is in a list of the system's MIDI devices, -1: not there
+		int indexOf(const juce::Array<juce::MidiDeviceInfo>& _devices, const juce::String& _id)
+		{
+			for (int i = 0; i < _devices.size(); ++i)
+			{
+				if (_devices.getReference(i).identifier == _id)
+					return i;
+			}
+			return -1;
+		}
+	}
+
+	void MidiPorts::listenToDeviceList()
+	{
+		if (g_deviceListConnection)
+			return;
+
+		g_deviceListConnection = new juce::MidiDeviceListConnection(juce::MidiDeviceListConnection::make([]
+		{
+			onDevicesChanged();
+		}));
+	}
+
+	void MidiPorts::onDevicesChanged()
+	{
+		const auto inputs = juce::MidiInput::getAvailableDevices();
+		const auto outputs = juce::MidiOutput::getAvailableDevices();
+
+		const std::lock_guard lock(g_instancesMutex);
+
+		// All close first: JUCE shares a Windows MIDI input between all that open it, and opens the device anew only
+		// once none of them uses it
+		for (auto* ports : g_instances)
+			ports->closeMovedPorts(inputs, outputs);
+
+		for (auto* ports : g_instances)
+			ports->openClosedPorts();
+	}
+
 	MidiPorts::MidiPorts(Processor& _processor) : m_processor(_processor)
 	{
+		const std::lock_guard lock(g_instancesMutex);
+
+		g_instances.insert(this);
+
+		if (juce::MessageManager::existsAndIsCurrentThread())
+		{
+			listenToDeviceList();
+		}
+		else
+		{
+			juce::MessageManager::callAsync([]
+			{
+				const std::lock_guard l(g_instancesMutex);
+				listenToDeviceList();
+			});
+		}
 	}
 
 	MidiPorts::~MidiPorts()
 	{
+		{
+			const std::lock_guard lock(g_instancesMutex);
+			g_instances.erase(this);
+		}
+
 		close();
-		m_deviceManager.reset();
 	}
 
 	juce::MidiOutput *MidiPorts::getMidiOutput() const
@@ -44,14 +118,10 @@ namespace pluginLib
 	{
 		baseLib::ChunkWriter cw(_binaryStream, "mpIO", 1);
 
-		if(m_midiInput)
-			_binaryStream.write(m_midiInput->getIdentifier().toStdString());
-		else
-			_binaryStream.write(std::string());
-		if(m_midiOutput)
-			_binaryStream.write(m_midiOutput->getIdentifier().toStdString());
-		else
-			_binaryStream.write(std::string());
+		// the selection, also while its device is away
+		const std::lock_guard lock(m_mutexSelection);
+		_binaryStream.write(m_selectedInput.toStdString());
+		_binaryStream.write(m_selectedOutput.toStdString());
 	}
 
 	void MidiPorts::loadChunkData(baseLib::ChunkReader& _cr)
@@ -91,15 +161,47 @@ namespace pluginLib
 
 	bool MidiPorts::setMidiOutput(const juce::String& _out)
 	{
-		m_outputOpen = false;
+		const std::lock_guard lock(m_mutexSelection);
+		m_selectedOutput = _out;
+		return openMidiOutput(_out);
+	}
 
+	bool MidiPorts::setMidiInput(const juce::String& _in)
+	{
+		const std::lock_guard lock(m_mutexSelection);
+		m_selectedInput = _in;
+		return openMidiInput(_in);
+	}
+
+	void MidiPorts::closeMovedPorts(const juce::Array<juce::MidiDeviceInfo>& _inputs, const juce::Array<juce::MidiDeviceInfo>& _outputs)
+	{
+		const std::lock_guard lock(m_mutexSelection);
+
+		if (m_midiInput && indexOf(_inputs, m_selectedInput) != m_inputIndex)
+			openMidiInput({});
+
+		if (m_midiOutput && indexOf(_outputs, m_selectedOutput) != m_outputIndex)
+			openMidiOutput({});
+	}
+
+	void MidiPorts::openClosedPorts()
+	{
+		const std::lock_guard lock(m_mutexSelection);
+
+		if (!m_midiInput && !m_selectedInput.isEmpty())
+			openMidiInput(m_selectedInput);
+
+		if (!m_midiOutput && !m_selectedOutput.isEmpty())
+			openMidiOutput(m_selectedOutput);
+	}
+
+	bool MidiPorts::openMidiOutput(const juce::String& _out)
+	{
 		{
-			// send dummy to wakeup thread. Only if there is one: the dummy is an empty SysEx, which would wait in the
-			// queue and go out to the next port opened
 			std::lock_guard lock(m_mutexProducers);
-			if (m_threadOutput)
-				m_midiOutMessages.push_back(juce::MidiMessage());
+			m_outputOpen = false;
 		}
+		m_senderWake.notify_one();
 
 		// the sender uses the port without the lock, it has to be gone before the port is
 		if (m_threadOutput)
@@ -128,20 +230,27 @@ namespace pluginLib
 		if(_out.isEmpty())
 			return false;
 
+		// For an output it does not find, JUCE opens the Microsoft GS Wavetable Synth on Windows. A device that is away
+		// opens once it is back
+		const auto index = indexOf(juce::MidiOutput::getAvailableDevices(), _out);
+		if (index < 0)
+			return false;
+
 		std::lock_guard lock(m_mutexOutput);
 
 		m_midiOutput = juce::MidiOutput::openDevice(_out);
 		if (m_midiOutput != nullptr)
 		{
+			m_outputIndex = index;
 			m_midiOutput->startBackgroundThread();
-			m_threadOutput.reset(new std::thread([this] { senderThread(); }));
 			m_outputOpen = true;
+			m_threadOutput.reset(new std::thread([this] { senderThread(); }));
 			return true;
 		}
 		return false;
 	}
 
-	bool MidiPorts::setMidiInput(const juce::String& _in)
+	bool MidiPorts::openMidiInput(const juce::String& _in)
 	{
 		if (m_midiInput != nullptr)
 		{
@@ -152,15 +261,15 @@ namespace pluginLib
 		if(_in.isEmpty())
 			return false;
 
-		if(!m_deviceManager)
-			m_deviceManager.reset(new juce::AudioDeviceManager());
-
-		if (!m_deviceManager->isMidiInputDeviceEnabled(_in))
-			m_deviceManager->setMidiInputDeviceEnabled(_in, true);
+		// a device that is away opens once it is back
+		const auto index = indexOf(juce::MidiInput::getAvailableDevices(), _in);
+		if (index < 0)
+			return false;
 
 		m_midiInput = juce::MidiInput::openDevice(_in, this);
 		if (m_midiInput != nullptr)
 		{
+			m_inputIndex = index;
 			m_midiInput->start();
 			return true;
 		}
@@ -172,22 +281,72 @@ namespace pluginLib
 		m_processor.handleIncomingMidiMessage(_source, _message);
 	}
 
+	bool MidiPorts::sendScheduled(const juce::MidiBuffer& _messages, const double _sampleRate)
+	{
+		std::lock_guard lock(m_mutexOutput);
+		if (!m_midiOutput) return false;
+		m_midiOutput->sendBlockOfMessages(_messages, juce::Time::getMillisecondCounterHiRes() + 2.0, _sampleRate);
+		return true;
+	}
+
+	bool MidiPorts::sendSysexTransfer(std::vector<juce::MidiMessage> _messages, TransferComplete _complete)
+	{
+		std::lock_guard lock(m_mutexProducers);
+		if (!m_outputOpen || !m_transfer.empty() || _messages.empty())
+			return false;
+		m_transfer = std::move(_messages);
+		m_transferComplete = std::move(_complete);
+		m_senderWake.notify_one();
+		return true;
+	}
+
 	void MidiPorts::senderThread()
 	{
-		dsp56k::ThreadTools::setCurrentThreadName("MIdiOutputSender");
-
-		// setMidiOutput() changes the port only while this thread is not running, so it is used without the lock: a
-		// SysEx can take a while on the wire, and whoever wants the lock meanwhile would wait for it
-		auto* out = m_midiOutput.get();
-
-		while (true)
+		dsp56k::ThreadTools::setCurrentThreadName("MidiOutputSender");
+		using Clock = std::chrono::steady_clock;
+		auto nextSysex = Clock::now();
+		size_t sent = 0;
+		std::unique_lock lock(m_mutexProducers);
+		while (m_outputOpen)
 		{
-			auto msg = m_midiOutMessages.pop_front();
+			if (!m_transfer.empty() && Clock::now() >= nextSysex)
+			{
+				auto msg = std::move(m_transfer[sent]);
+				lock.unlock();
+				// MIDI DIN carries 3125 bytes/s. Leave a further 20 ms for the receiver to apply the dump.
+				nextSysex = Clock::now() + std::chrono::microseconds(320LL * msg.getRawDataSize()) + std::chrono::milliseconds(20);
+				m_midiOutput->sendMessageNow(msg);
+				lock.lock();
+				if (++sent != m_transfer.size())
+					continue;
 
-			if (!m_outputOpen)
-				break;
-
-			out->sendMessageNow(msg);
+				// Release the batch and report completion outside the producers' lock.
+				auto completed = std::move(m_transfer);
+				auto callback = std::move(m_transferComplete);
+				lock.unlock();
+				if (callback)
+					callback(sent, completed.size());
+				sent = 0;
+				completed.clear();
+				lock.lock();
+			}
+			else if (!m_midiOutMessages.empty())
+			{
+				auto msg = m_midiOutMessages.pop_front();
+				lock.unlock();
+				m_midiOutput->sendMessageNow(msg);
+				lock.lock();
+			}
+			else if (!m_transfer.empty())
+				m_senderWake.wait_until(lock, nextSysex);
+			else
+				m_senderWake.wait(lock);
 		}
+
+		auto cancelled = std::move(m_transfer);
+		auto callback = std::move(m_transferComplete);
+		lock.unlock();
+		if (callback)
+			callback(sent, cancelled.size());
 	}
 }

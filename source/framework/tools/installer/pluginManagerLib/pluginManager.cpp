@@ -5,12 +5,21 @@
 #include "elevatedTask.h"
 #include "httpClient.h"
 #include "log.h"
+#include "offlineFolder.h"
+#include "parallel.h"
 #include "pluginInstaller.h"
 #include "selfUpdate.h"
+#include "zipExtractor.h"
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "juce_core/juce_core.h"
 #include "juce_events/juce_events.h"
@@ -31,59 +40,113 @@ namespace pluginManager
 				|| extension == ".lv2" || extension == ".component" || extension == ".app";
 		}
 
-		// Every folder under this one that could hold a plugin, itself first.
-		void collectFolders(const juce::File& _dir, std::vector<std::string>& _folders, const int _depth)
+		// A folder that could hold a plugin, with the names of what is in it - lowercased, which is how the
+		// file systems most plugins live on compare them.
+		struct Folder
 		{
-			_folders.push_back(_dir.getFullPathName().toStdString());
+			std::string path;
+			std::set<std::string> names;
+		};
+
+		using Folders = std::shared_ptr<const std::vector<Folder>>;
+
+		// Every folder under this one that could hold a plugin, itself first.
+		void collectFolders(const juce::File& _dir, std::vector<Folder>& _folders, const int _depth)
+		{
+			Folder folder;
+			folder.path = _dir.getFullPathName().toStdString();
+
+			const auto children = _dir.findChildFiles(juce::File::findFilesAndDirectories, false);
+
+			for (const auto& child : children)
+				folder.names.insert(child.getFileName().toLowerCase().toStdString());
+
+			_folders.push_back(std::move(folder));
 
 			// Nobody files plugins eight folders deep, and the two limits are what keeps a location
 			// somebody pointed at a whole drive from being walked to the bottom of it.
 			if (_depth >= 8 || _folders.size() >= 4096)
 				return;
 
-			for (const auto& child : _dir.findChildFiles(juce::File::findDirectories, false))
+			for (const auto& child : children)
 			{
-				if (!isBundle(child))
+				if (child.isDirectory() && !isBundle(child))
 					collectFolders(child, _folders, _depth + 1);
 			}
 		}
 
-		// The folders under a location, kept for a moment.
-		//
-		// The walk costs tens of milliseconds where there are many plugins, and the question behind it
-		// is asked once per product per format - hundreds of times in a row while the list is drawn.
-		//
-		// Only the LIST of folders is kept. Whether a plugin is in one of them is asked of the file
-		// system every time, so a list that has gone stale costs a look into a folder that is no longer
-		// there, or a second before one that has just appeared is noticed - never a wrong answer about
-		// what is installed.
-		std::vector<std::string> foldersUnder(const std::string& _dir)
+		Folders walk(const std::string& _dir)
 		{
-			static std::mutex mutex;
-			static std::map<std::string, std::pair<juce::int64, std::vector<std::string>>> cache;
+			auto folders = std::make_shared<std::vector<Folder>>();
 
-			constexpr juce::int64 keepFor = 1000;
+			const auto dir = juce::File(juce::String(_dir));
 
-			const auto now = juce::Time::getMillisecondCounterHiRes();
+			if (dir.isDirectory())
+				collectFolders(dir, *folders, 0);
+			else
+				folders->push_back({_dir, {}});	// asked about all the same, see locateInstalled
 
-			std::lock_guard lock(mutex);
+			return folders;
+		}
 
-			auto& entry = cache[_dir];
+		// The folders under each location, kept until the catalog is read again.
+		//
+		// The walk is what a machine with a lot of plugins pays for: seconds per location where the
+		// plugin folders hold hundreds of thousands of files, and the question behind it is asked many
+		// times per product and format while the list is drawn, and again whenever the window comes
+		// back. Kept for a second only, a walk longer than that was done again for every question, and
+		// the window froze for half an hour. A refresh walks them on its worker thread - see rewalk - so
+		// the message thread only walks a location it has not seen before.
+		//
+		// What was in each folder is kept too, so that a folder is only looked into again for a plugin
+		// that was in it, rather than thousands of folders once per question. Whether the plugin is still
+		// there is then asked of the file system, so a list that has gone stale never says something is
+		// installed that is not. What it can miss until the next refresh is a plugin copied by hand into
+		// a folder since - an install of this program's is written down, and found by that.
+		struct FolderCache
+		{
+			std::mutex mutex;
+			std::map<std::string, Folders> folders;
+		};
 
-			if (entry.second.empty() || static_cast<juce::int64>(now) - entry.first > keepFor)
+		FolderCache& folderCache()
+		{
+			static FolderCache cache;
+			return cache;
+		}
+
+		Folders foldersUnder(const std::string& _dir)
+		{
+			auto& cache = folderCache();
+
 			{
-				entry.first = static_cast<juce::int64>(now);
-				entry.second.clear();
+				std::lock_guard lock(cache.mutex);
 
-				const auto dir = juce::File(juce::String(_dir));
-
-				if (dir.isDirectory())
-					collectFolders(dir, entry.second, 0);
-				else
-					entry.second.push_back(_dir);	// asked about all the same, and answered by the file check
+				if (const auto it = cache.folders.find(_dir); it != cache.folders.end())
+					return it->second;
 			}
 
-			return entry.second;
+			auto folders = walk(_dir);
+
+			std::lock_guard lock(cache.mutex);
+			return cache.folders.insert_or_assign(_dir, std::move(folders)).first->second;
+		}
+
+		// A fresh walk of these locations, replacing everything known, done by a refresh on the thread
+		// it runs on. A location not among them is walked again when it is first asked about.
+		void rewalk(const std::vector<std::string>& _dirs)
+		{
+			std::map<std::string, Folders> fresh;
+
+			for (const auto& dir : _dirs)
+			{
+				if (!fresh.count(dir))
+					fresh[dir] = walk(dir);
+			}
+
+			auto& cache = folderCache();
+			std::lock_guard lock(cache.mutex);
+			cache.folders = std::move(fresh);
 		}
 
 		// Whether a file is clearly older than a build listed at _listed, "2026-10-13 09:37". That is read
@@ -103,6 +166,20 @@ namespace pluginManager
 			const juce::Time built(number(0, 4), number(5, 2) - 1, number(8, 2), number(11, 2), number(14, 2), 0, 0, true);
 
 			return _file.getLastModificationTime() < built - juce::RelativeTime::hours(4);
+		}
+
+		// When a file got where it is. A copy keeps the date it was written, and macOS moves the creation
+		// date back with it, but the time its inode last changed is the time it arrived. Windows keeps a
+		// creation date of its own for a copy.
+		juce::Time arrivalTime(const juce::File& _file)
+		{
+#ifndef _WIN32
+			struct stat info;
+
+			if (stat(_file.getFullPathName().toRawUTF8(), &info) == 0)
+				return juce::Time(static_cast<juce::int64>(info.st_ctime) * 1000);
+#endif
+			return _file.getCreationTime();
 		}
 	}
 
@@ -131,11 +208,31 @@ namespace pluginManager
 		return credentials;
 	}
 
+	std::vector<std::string> PluginManager::installLocations() const
+	{
+		std::vector<std::string> dirs;
+
+		for (const auto format : InstallPaths::getFormats())
+		{
+			if (const auto& configured = m_installPaths.get(format); !configured.empty())
+				dirs.push_back(configured);
+
+			for (auto& dir : PlatformUtils::getSearchPaths(format))
+				dirs.push_back(std::move(dir));
+		}
+
+		return dirs;
+	}
+
 	bool PluginManager::refresh(std::string& _error)
 	{
+		rewalk(installLocations());
+
 		Catalog catalog;
 
-		const auto success = fetchAll(catalog, credentialsForFetch(), _error);
+		const auto success = m_localFolder.empty()
+			? fetchAll(catalog, credentialsForFetch(), _error)
+			: fetchLocal(catalog, m_localFolder, _error);
 
 		m_selfUpdate = evaluateSelfUpdate(catalog);
 
@@ -155,12 +252,19 @@ namespace pluginManager
 		// The worker gets its own copy of the logins and builds a catalog of its own, so a login made
 		// while it runs cannot be read half written, and nothing here is touched until the answer is
 		// back on the message thread.
-		juce::Thread::launch([this, alive, generation, callback, credentials = credentialsForFetch()]
+		juce::Thread::launch([this, alive, generation, callback, credentials = credentialsForFetch(), folder = m_localFolder,
+		                      locations = installLocations()]
 		{
+			// What is installed is looked for in these, and walking them is the slow part on a machine
+			// with a lot of plugins: done here, the rows built from the answer find them walked.
+			rewalk(locations);
+
 			auto catalog = std::make_shared<Catalog>();
 			std::string error;
 
-			const auto success = fetchAll(*catalog, credentials, error);
+			const auto success = folder.empty()
+				? fetchAll(*catalog, credentials, error)
+				: fetchLocal(*catalog, folder, error);
 
 			// Here rather than on the message thread: this is the one that may ask the server.
 			auto selfUpdate = std::make_shared<std::optional<Asset>>(evaluateSelfUpdate(*catalog));
@@ -190,39 +294,67 @@ namespace pluginManager
 
 		_error.clear();
 
-		// Products first: the protected channels are listed per product, so which folders there are to
-		// ask for is only known once the lists are in.
+		// The two product lists and the public builds do not depend on one another, so they are asked
+		// for at once: every request here spends nearly all of its time waiting for the server, and one
+		// after the other they were most of the time it took the list to show (see parallelFor). They
+		// go into the catalog in the order they always did, and the first failure is still the one told.
 		std::vector<Product> products;
-		std::string error;		// cleared by every call that fails, so it never carries over
-
-		if (CatalogSource::fetchPublicProducts(products, error))
-			_catalog.setProducts(std::move(products));
-		else
-			fail(error);
-
-		const auto team = _credentials.get(Channel::Internal, {});
+		std::vector<Product> internalProducts;
+		std::vector<Asset> publicAssets;
+		std::string productsError, internalError, assetsError;
+		bool productsOk = false, internalOk = false, assetsOk = false;
 
 		// The products that only exist internally are listed behind the team login, so they are only
 		// asked for once there is one.
+		const auto team = _credentials.get(Channel::Internal, {});
+
+		parallelFor(3, [&](const size_t _i)
+		{
+			if (_i == 0)
+				productsOk = CatalogSource::fetchPublicProducts(products, productsError);
+			else if (_i == 1 && team.valid())
+				internalOk = CatalogSource::fetchInternalProducts(team, internalProducts, internalError);
+			else if (_i == 2)
+				assetsOk = CatalogSource::fetchPublic(publicAssets, assetsError);
+		});
+
+		if (productsOk)
+			_catalog.setProducts(products);
+		else
+			fail(productsError);
+
 		if (team.valid())
 		{
-			std::vector<Product> internalProducts;
-
-			if (CatalogSource::fetchInternalProducts(team, internalProducts, error))
+			if (internalOk)
 				_catalog.addProducts(internalProducts);
 			else
-				fail("Team login: " + error);
+				fail("Team login: " + internalError);
 		}
 
-		std::vector<Asset> assets;
-
-		if (CatalogSource::fetchPublic(assets, error))
-			_catalog.addAssets(assets);
+		if (assetsOk)
+			_catalog.addAssets(publicAssets);
 		else
-			fail(error);
+			fail(assetsError);
 
-		// A protected channel is only contacted with a login for it: the team login opens every
-		// product's internal folder, a donator login only the folder of its own product.
+		// The protected channels are listed per product, so which folders there are to ask for is only
+		// known once the lists are in. A protected channel is only contacted with a login for it: the
+		// team login opens every product's internal folder, a donator login only the folder of its own
+		// product. Asked for all at once as well, and put into the catalog in this order afterwards.
+		struct ChannelFetch
+		{
+			std::string slug;
+			Channel channel = Channel::Public;
+			Credentials credentials;
+			bool known = true;		// in a product list, rather than only known by its donator login
+
+			bool ok = false;
+			std::vector<Asset> assets;
+			bool hasProductFile = false;
+			bool described = false;
+			Product product;
+		};
+
+		std::vector<ChannelFetch> fetches;
 		std::vector<std::string> knownSlugs;
 
 		for (const auto& product : _catalog.getProducts())
@@ -234,25 +366,10 @@ namespace pluginManager
 
 			for (const auto channel : {Channel::Internal, Channel::Donators})
 			{
-				const auto credentials = _credentials.get(channel, product.slug);
+				auto credentials = _credentials.get(channel, product.slug);
 
-				if (!credentials.valid())
-					continue;
-
-				std::vector<Asset> channelAssets;
-				bool hasProductFile = false;
-
-				// A product without a folder in this channel is not worth a message.
-				if (!CatalogSource::fetchChannel(product.slug, channel, credentials, channelAssets, error,
-					&hasProductFile))
-					continue;
-
-				_catalog.addAssets(channelAssets);
-
-				Product described;
-
-				if (hasProductFile && CatalogSource::fetchChannelProduct(product.slug, channel, credentials, described))
-					_catalog.setChannelFiles(product.slug, channel, std::move(described.files));
+				if (credentials.valid())
+					fetches.push_back({product.slug, channel, std::move(credentials)});
 			}
 		}
 
@@ -261,18 +378,41 @@ namespace pluginManager
 		// it in the catalog from a donator login alone.
 		for (const auto& slug : _credentials.getSlugs(Channel::Donators))
 		{
-			if (std::find(knownSlugs.begin(), knownSlugs.end(), slug) != knownSlugs.end())
+			if (std::find(knownSlugs.begin(), knownSlugs.end(), slug) == knownSlugs.end())
+				fetches.push_back({slug, Channel::Donators, _credentials.get(Channel::Donators, slug), false});
+		}
+
+		parallelFor(fetches.size(), [&](const size_t _i)
+		{
+			auto& fetch = fetches[_i];
+			std::string channelError;	// a product without a folder in this channel is not worth a message
+
+			fetch.ok = CatalogSource::fetchChannel(fetch.slug, fetch.channel, fetch.credentials, fetch.assets,
+				channelError, &fetch.hasProductFile);
+
+			if (!fetch.ok || (!fetch.known && fetch.assets.empty()))
+				return;
+
+			if (fetch.hasProductFile)
+				fetch.described = CatalogSource::fetchChannelProduct(fetch.slug, fetch.channel, fetch.credentials, fetch.product);
+		});
+
+		for (auto& fetch : fetches)
+		{
+			if (!fetch.ok)
 				continue;
 
-			std::vector<Asset> assets;
-			bool hasProductFile = false;
-
-			const auto login = _credentials.get(Channel::Donators, slug);
-
-			if (!CatalogSource::fetchChannel(slug, Channel::Donators, login, assets, error, &hasProductFile))
+			if (fetch.known)
 			{
+				_catalog.addAssets(fetch.assets);
+
+				if (fetch.described)
+					_catalog.setChannelFiles(fetch.slug, fetch.channel, std::move(fetch.product.files));
+
 				continue;
 			}
+
+			const auto& assets = fetch.assets;
 
 			if (assets.empty())
 				continue;
@@ -291,18 +431,19 @@ namespace pluginManager
 
 			Product product;
 			product.name = name;
-			product.description = "Downloaded with the donator login for " + slug;
+			product.description = "Downloaded with the donator login for " + fetch.slug;
 
 			// The folder may say what it holds, which beats the above: a name somebody chose, what the
-			// hardware is, a picture, what sort of product it is and the hardware's maker, name and year.
+			// hardware is, a picture, what sort of product it is and the hardware's maker, name, year
+			// and history.
 			// Only those are taken from it - the slug is the folder that was opened and the product is
 			// read off the builds that are in it, so a mistake in that file cannot leave a row that
 			// matches none of them.
-			Product described;
-
-			if (hasProductFile && CatalogSource::fetchChannelProduct(slug, Channel::Donators, login, described))
+			if (fetch.described)
 			{
-				_catalog.setChannelFiles(slug, Channel::Donators, described.files);
+				const auto& described = fetch.product;
+
+				_catalog.setChannelFiles(fetch.slug, Channel::Donators, described.files);
 
 				if (!described.name.empty())
 					product.name = described.name;
@@ -315,9 +456,10 @@ namespace pluginManager
 				product.manufacturer = described.manufacturer;
 				product.originalName = described.originalName;
 				product.year = described.year;
+				product.about = described.about;
 			}
 
-			product.slug = slug;
+			product.slug = fetch.slug;
 			product.product = name;
 
 			_catalog.addProducts({product});
@@ -326,13 +468,14 @@ namespace pluginManager
 		return _error.empty();
 	}
 
-	PluginManager::ChangelogRequest PluginManager::changelogRequestFor(const std::string& _product) const
+	PluginManager::DocRequest PluginManager::docRequestFor(const std::string& _product) const
 	{
-		ChangelogRequest request;
+		DocRequest request;
 
 		const auto* product = m_catalog.findOwningProduct(_product);
 
 		request.name = product ? product->name : _product;
+		request.product = product ? product->product : _product;
 		request.slug = product ? product->slug : std::string();
 
 		// The logins a refresh would send, so a team login that is turned off is not sent here either.
@@ -351,7 +494,7 @@ namespace pluginManager
 		return request;
 	}
 
-	bool PluginManager::fetchChangelog(const ChangelogRequest& _request, changelogLib::Changelog& _changelog, std::string& _error)
+	bool PluginManager::fetchChangelog(const DocRequest& _request, changelogLib::Changelog& _changelog, std::string& _error)
 	{
 		const auto parsed = [&](const std::string& _text)
 		{
@@ -391,7 +534,7 @@ namespace pluginManager
 
 				std::string folderText, error;
 
-				if (!CatalogSource::fetchChangelog(_request.slug, channel, login, folderText, error))
+				if (!CatalogSource::fetchChannelFile(_request.slug, channel, login, "changelog.txt", folderText, error))
 					continue;
 
 				const auto version = newestVersion(folderText);
@@ -430,7 +573,7 @@ namespace pluginManager
 
 	bool PluginManager::fetchChangelog(const std::string& _product, changelogLib::Changelog& _changelog, std::string& _error) const
 	{
-		return fetchChangelog(changelogRequestFor(_product), _changelog, _error);
+		return fetchChangelog(docRequestFor(_product), _changelog, _error);
 	}
 
 	void PluginManager::fetchChangelogAsync(const std::string& _product, ChangelogCallback _callback) const
@@ -438,7 +581,7 @@ namespace pluginManager
 		auto callback = std::make_shared<ChangelogCallback>(std::move(_callback));
 		auto alive = m_alive;
 
-		juce::Thread::launch([alive, callback, request = changelogRequestFor(_product)]
+		juce::Thread::launch([alive, callback, request = docRequestFor(_product)]
 		{
 			changelogLib::Changelog changelog;
 			std::string error;
@@ -449,6 +592,64 @@ namespace pluginManager
 			{
 				if (*alive && *callback)
 					(*callback)(success, changelog, error);
+			});
+		});
+	}
+
+	bool PluginManager::fetchReadme(const DocRequest& _request, std::string& _markdown, std::string& _error)
+	{
+		// The deploy puts it next to the builds, like the changelog. It has no version to compare, so
+		// the internal folder, which has the newest builds, goes first.
+		if (!_request.slug.empty())
+		{
+			for (const auto& [channel, login] : {std::make_pair(Channel::Internal, _request.internal),
+			                                     std::make_pair(Channel::Donators, _request.donators)})
+			{
+				std::string error;
+
+				if (login.valid() && CatalogSource::fetchChannelFile(_request.slug, channel, login, "README.md", _markdown, error))
+					return true;
+			}
+		}
+
+		const auto none = "There is no README for " + _request.name + " yet.";
+
+		if (!_request.published)
+		{
+			_error = none;
+			return false;
+		}
+
+		const auto url = urls().publicReadmes + juce::URL::addEscapeChars(juce::String(_request.product), false).toStdString() + ".md";
+
+		if (HttpClient::fetchString(url, _markdown, _error))
+			return true;
+
+		_error = HttpClient::isNotFound(_error) ? none : "Could not read the README of " + _request.name + ": " + _error;
+		return false;
+	}
+
+	bool PluginManager::fetchReadme(const std::string& _product, std::string& _markdown, std::string& _error) const
+	{
+		return fetchReadme(docRequestFor(_product), _markdown, _error);
+	}
+
+	void PluginManager::fetchReadmeAsync(const std::string& _product, ReadmeCallback _callback) const
+	{
+		auto callback = std::make_shared<ReadmeCallback>(std::move(_callback));
+		auto alive = m_alive;
+
+		juce::Thread::launch([alive, callback, request = docRequestFor(_product)]
+		{
+			std::string markdown;
+			std::string error;
+
+			const auto success = fetchReadme(request, markdown, error);
+
+			juce::MessageManager::callAsync([alive, callback, success, markdown = std::move(markdown), error]
+			{
+				if (*alive && *callback)
+					(*callback)(success, markdown, error);
 			});
 		});
 	}
@@ -617,35 +818,10 @@ namespace pluginManager
 
 	namespace
 	{
-		// A path beneath _root and nothing outside it: the list comes from a server, and a "../../" in
-		// it must not be able to write anywhere else on the disk.
 		juce::File inside(const juce::File& _root, const std::string& _path)
 		{
-			const auto folder = juce::String(_path).replaceCharacter('\\', '/');
-
-			if (folder.isEmpty() || folder.startsWithChar('/') || folder.containsChar(':'))
-				return {};
-
-			juce::StringArray parts;
-			parts.addTokens(folder, "/", {});
-			parts.removeEmptyStrings();
-
-			if (parts.isEmpty() || parts.contains("..") || parts.contains("."))
-				return {};
-
-			return _root.getChildFile(parts.joinIntoString("/"));
-		}
-
-		// The last part of the path, without what follows it: a query string is not part of a name.
-		std::string fileNameOf(const std::string& _url)
-		{
-			auto path = juce::String(_url).upToFirstOccurrenceOf("?", false, false).upToFirstOccurrenceOf("#", false, false);
-			const auto name = juce::URL::removeEscapeChars(path.fromLastOccurrenceOf("/", false, false));
-
-			if (name.isEmpty() || name == "." || name == ".." || name.containsAnyOf("/\\:"))
-				return {};
-
-			return name.toStdString();
+			const auto path = PlatformUtils::inside(_root.getFullPathName().toStdString(), _path);
+			return path.empty() ? juce::File() : juce::File(juce::String(path));
 		}
 	}
 
@@ -693,7 +869,7 @@ namespace pluginManager
 
 				if (path.empty() || path.back() == '/' || path.back() == '\\')
 				{
-					const auto name = fileNameOf(url);
+					const auto name = HttpClient::fileNameOf(url);
 
 					if (name.empty())
 					{
@@ -870,12 +1046,35 @@ namespace pluginManager
 
 		// The folder an install would write to is the first one asked about, so a copy there is the
 		// copy this is about whatever else is lying around.
+		const auto name = juce::String(PlatformUtils::pluginFileName(_product, _format)).toLowerCase().toStdString();
+
+		// Where this program installed it, worked out once rather than per folder.
+		std::vector<juce::File> recorded;
+
+		for (const auto& entry : m_installedPlugins.getEntries())
+		{
+			if (entry.product == _product && entry.format == PlatformUtils::formatToString(_format))
+				recorded.push_back(juce::File(juce::String(entry.path)).getParentDirectory());
+		}
+
 		for (const auto& root : roots)
 		{
-			for (const auto& folder : foldersUnder(root))
+			for (const auto& folder : *foldersUnder(root))
 			{
-				if (!m_installedPlugins.installedFile(_product, _format, folder).empty())
-					return folder;
+				// Asked of the disk only where the plugin was when the folder was walked, or where this
+				// program installed it - see FolderCache. A location that was not there when it was walked
+				// has no names and is always asked.
+				if (!folder.names.empty() && !folder.names.count(name) &&
+					std::none_of(recorded.begin(), recorded.end(), [&folder](const juce::File& _dir)
+					{
+						return _dir.getFullPathName().toStdString() == folder.path;
+					}))
+				{
+					continue;
+				}
+
+				if (!m_installedPlugins.installedFile(_product, _format, folder.path).empty())
+					return folder.path;
 			}
 		}
 
@@ -1157,6 +1356,26 @@ namespace pluginManager
 		return m_installedPlugins.getVersion(_product, format, dir);
 	}
 
+	std::string PluginManager::getStartableProgram(const std::string& _product) const
+	{
+		const auto dir = locateInstalled(_product, PluginFormat::Standalone);
+
+		if (dir.empty())
+			return {};
+
+		// The .exe, the .app or the binary named after the product, see PlatformUtils::pluginFileName.
+		const auto path = PlatformUtils::installedFilePath(_product, PluginFormat::Standalone, dir);
+
+		return juce::File(juce::String(path)).exists() ? path : std::string();
+	}
+
+	bool PluginManager::startProgram(const std::string& _product) const
+	{
+		const auto path = getStartableProgram(_product);
+
+		return !path.empty() && juce::File(juce::String(path)).startAsProcess();
+	}
+
 	std::optional<Asset> PluginManager::evaluateSelfUpdate(const Catalog& _catalog) const
 	{
 		// A bigger number is an update whatever the dates say.
@@ -1323,6 +1542,89 @@ namespace pluginManager
 		return false;
 	}
 
+	PluginManager::RomState PluginManager::romState(const std::string& _product) const
+	{
+		// Every plugin of it that reads the ROM: its own and its effect build's, in every format but the
+		// standalone, which is a program and makes its own arrangements.
+		std::vector<juce::File> plugins;
+
+		for (const auto& product : {_product, m_catalog.fxProductOf(_product)})
+		{
+			if (product.empty())
+				continue;
+
+			for (const auto format : InstallPaths::getFormats())
+			{
+				if (format == PluginFormat::Standalone)
+					continue;
+
+				const auto dir = locateInstalled(product, format);
+
+				if (!dir.empty())
+					plugins.emplace_back(juce::String(PlatformUtils::installedFilePath(product, format, dir)));
+			}
+		}
+
+		if (plugins.empty())
+			return RomState::NotInstalled;
+
+		// Refused rather than empty: macOS keeps Documents from a program it was not told to trust, and
+		// then every ROM would read as missing. Asked of the product's folder, else of the one above it.
+		const auto dataFolder = juce::File(juce::String(PlatformUtils::dataFolder(_product)));
+		const auto probe = dataFolder.isDirectory() ? dataFolder : dataFolder.getParentDirectory();
+
+		if (PlatformUtils::isListingDenied(probe.getFullPathName().toStdString()))
+			return RomState::Unreadable;
+
+		// What the plugin said beats anything seen from here: it knows every place it looks.
+		const auto status = dataFolder.getChildFile("config/romStatus.json");
+
+		if (status.existsAsFile() && juce::JSON::parse(status).getProperty("valid", false))
+			return RomState::Valid;
+
+		// Everywhere a plugin looks: its ROM folder, with anything in it, and beside itself - the folder
+		// it is in (getModulePath(true) strips a bundle down to that) and, for a bundle, the folder of its
+		// binary. Beside a plugin, only what has the extension of a ROM: changelogs and other plugins lie
+		// there too. A product may take a ROM of any name, so these are the ones ROMs come with.
+		// The plugins match the extension whatever its case, as Linux does not.
+		const juce::StringArray romTypes {"bin", "mid", "rom", "img", "hex", "syx"};
+
+		auto files = juce::File(juce::String(PlatformUtils::romFolder(_product))).findChildFiles(juce::File::findFiles, false);
+
+		for (const auto& plugin : plugins)
+		{
+			for (const auto& file : plugin.getParentDirectory().findChildFiles(juce::File::findFiles, false))
+			{
+				if (romTypes.contains(file.getFileExtension().substring(1), true))
+					files.add(file);
+			}
+
+			if (plugin.isDirectory())
+			{
+				for (const auto& rom : ZipExtractor::romsInside(plugin))
+					files.add(rom);
+			}
+		}
+
+		if (files.isEmpty())
+			return RomState::Missing;
+
+		if (!status.existsAsFile())
+			return RomState::Unchecked;
+
+		// A file put there after the plugin found nothing has not been tried yet. A copy keeps the date it
+		// was written, so the date it arrived is asked as well.
+		const auto checked = status.getLastModificationTime();
+
+		for (const auto& file : files)
+		{
+			if (file.getLastModificationTime() > checked || arrivalTime(file) > checked)
+				return RomState::Unchecked;
+		}
+
+		return RomState::Rejected;
+	}
+
 	InstallAction PluginManager::installAction(const std::string& _product, const std::string& _format, const bool _installed,
 	                                           const std::string& _installedVersion, const std::string& _offered) const
 	{
@@ -1340,8 +1642,9 @@ namespace pluginManager
 			return true;
 
 		std::vector<bool> done;
+		std::vector<std::string> errors;
 
-		const auto all = ElevatedTask::copyIntoMany(_batch.getJobs(), done, _error);
+		const auto all = ElevatedTask::copyIntoMany(_batch.getJobs(), done, errors, _error);
 
 		// Per copy, not all or nothing: a plugin a host had open stops that one landing and none of
 		// the others, and the five that did land are installed whatever happened to the sixth.
@@ -1354,7 +1657,7 @@ namespace pluginManager
 			// The line the install itself could not write, having only unpacked: this is where the
 			// files were copied into place, or a declined prompt kept them out.
 			Log::write("Install " + asset.product + " " + asset.format + " " + asset.version + " -> " +
-				_batch.getJobs()[i].targetDir + (done[i] ? ": ok" : ": " + _error));
+				_batch.getJobs()[i].targetDir + (done[i] ? ": ok" : ": " + errors[i]));
 
 			if (done[i])
 				recordInstall(asset, records[i].files);
@@ -1407,5 +1710,344 @@ namespace pluginManager
 		// Not worth failing an install that already worked, so this is only written down.
 		if (!roms.isDirectory() && !roms.createDirectory().wasOk())
 			Log::write("Could not create " + roms.getFullPathName().toStdString());
+	}
+
+	bool PluginManager::fetchLocal(Catalog& _catalog, const std::string& _dir, std::string& _error)
+	{
+		std::vector<Asset> assets;
+		std::vector<Product> products;
+
+		if (!OfflineFolder::read(_dir, assets, products, _error))
+			return false;
+
+		_catalog.setProducts(products);
+		_catalog.addAssets(assets);
+
+		Log::write("Offline folder " + _dir + ": " + std::to_string(assets.size()) + " builds");
+
+		return true;
+	}
+
+	PluginManager::OfflineProduct PluginManager::offlineProductFor(const std::vector<Asset>& _assets) const
+	{
+		OfflineProduct result;
+
+		if (_assets.empty())
+			return result;
+
+		if (const auto* product = m_catalog.findOwningProduct(_assets.front().product))
+		{
+			result.product = *product;
+		}
+		else
+		{
+			result.product.product = _assets.front().product;
+			result.product.name = _assets.front().product;
+		}
+
+		// What any of the builds brings, which is not the same for each when they come from different
+		// folders - see filesRequestFor - and each file once.
+		for (const auto& asset : _assets)
+		{
+			const auto request = filesRequestFor(asset);
+
+			result.internal = request.internal;
+			result.donators = request.donators;
+
+			for (const auto& section : request.files)
+			{
+				auto it = std::find_if(result.files.begin(), result.files.end(),
+					[&section](const FileSection& _s) { return _s.folder == section.folder; });
+
+				if (it == result.files.end())
+				{
+					result.files.push_back({section.folder, {}});
+					it = result.files.end() - 1;
+				}
+
+				for (const auto& file : section.files)
+				{
+					const auto known = std::any_of(it->files.begin(), it->files.end(), [&file](const FileSection::Download& _d)
+					{
+						return _d.url == file.url && _d.path == file.path;
+					});
+
+					if (!known)
+						it->files.push_back(file);
+				}
+			}
+		}
+
+		return result;
+	}
+
+	bool PluginManager::storeProduct(OfflineFolder& _folder, const OfflineProduct& _product, std::string& _error)
+	{
+		return _folder.addProduct(_product.product, _product.files, [&_product](const std::string& _url)
+		{
+			return loginForUrl(_url, _product.internal, _product.donators);
+		}, _error);
+	}
+
+	std::function<void(const std::string& _archive)> PluginManager::keepDownload(const Asset& _asset) const
+	{
+		const auto& dir = m_installPaths.getDownloadFolder();
+
+		if (dir.empty())
+			return {};
+
+		// An effect build needs its plugin beside it: the list shows a row only for a plugin with builds.
+		// The same version, so the two match the way an install from the server has them.
+		std::optional<std::pair<Asset, Credentials>> plugin;
+
+		if (const auto owner = m_catalog.dataProductOf(_asset.product); owner != _asset.product)
+		{
+			if (const auto* a = m_catalog.find(owner, _asset.format, _asset.version, _asset.os, _asset.arch))
+				plugin.emplace(*a, credentialsFor(*a));
+		}
+
+		return [dir, asset = _asset, plugin, product = offlineProductFor({_asset})](const std::string& _archive)
+		{
+			std::lock_guard lock(OfflineFolder::writeLock());
+
+			OfflineFolder folder(dir);
+
+			const auto target = juce::File(juce::String(folder.archivePath(asset)));
+
+			if (target == juce::File())
+				return;
+
+			// Kept, not moved: the install goes on with the archive it downloaded. And not lost over:
+			// whatever happens here, the install is what was asked for.
+			if (!folder.hasBuild(asset))
+			{
+				if (!juce::File(juce::String(dir)).createDirectory() || !juce::File(juce::String(_archive)).copyFileTo(target))
+				{
+					Log::write("Could not keep " + target.getFullPathName().toStdString());
+					return;
+				}
+
+				folder.addBuild(asset);
+			}
+
+			// The picture and the files once per product, not once per format of it.
+			std::string error;
+
+			if (plugin && !folder.hasBuild(plugin->first) && !folder.fetchBuild(plugin->first, plugin->second, error))
+				Log::write("Keeping " + plugin->first.product + " beside " + asset.product + ": " + error);
+
+			if (!isAppProduct(asset.product) && !folder.hasProduct(product.product, product.files) &&
+				!storeProduct(folder, product, error))
+			{
+				Log::write("Keeping " + asset.product + ": " + error);
+			}
+
+			if (!folder.save(error))
+				Log::write(error);
+			else
+				Log::write("Kept " + target.getFullPathName().toStdString());
+		};
+	}
+
+	std::vector<Asset> PluginManager::offlineBuilds(const OfflineExport& _request) const
+	{
+		std::vector<Asset> builds;
+
+		const auto add = [&](const std::string& _product, const std::string& _format)
+		{
+			const auto versions = m_catalog.getVersions(_product, _format, _request.os, _request.arch);
+
+			if (versions.empty())
+				return;
+
+			if (const auto* asset = m_catalog.find(_product, _format, versions.front(), _request.os, _request.arch))
+				builds.push_back(*asset);
+		};
+
+		// An effect build brings its plugin along: the list shows a row only for a plugin with builds, so
+		// an effect build alone could not be installed from the folder.
+		std::vector<std::string> products;
+
+		for (const auto& product : _request.products)
+		{
+			for (const auto& p : {m_catalog.dataProductOf(product), product})
+			{
+				if (std::find(products.begin(), products.end(), p) == products.end())
+					products.push_back(p);
+			}
+		}
+
+		for (const auto& product : products)
+		{
+			for (const auto& format : _request.formats)
+				add(product, format);
+		}
+
+		if (_request.withPluginManager)
+			add(g_appProduct, "Standalone");
+
+		return builds;
+	}
+
+	PluginManager::ExportPlan PluginManager::exportPlanFor(const OfflineExport& _request) const
+	{
+		ExportPlan plan;
+		plan.folder = _request.folder;
+
+		std::map<std::string, std::vector<Asset>> byProduct;
+
+		for (const auto& asset : offlineBuilds(_request))
+		{
+			plan.builds.emplace_back(asset, credentialsFor(asset));
+
+			// The program itself is installed from the folder like any other build, but it is no row of
+			// the list and brings nothing.
+			if (isAppProduct(asset.product))
+				continue;
+
+			const auto* owner = m_catalog.findOwningProduct(asset.product);
+			byProduct[owner ? owner->product : asset.product].push_back(asset);
+		}
+
+		for (const auto& [product, assets] : byProduct)
+			plan.products.push_back(offlineProductFor(assets));
+
+		return plan;
+	}
+
+	bool PluginManager::runExport(const ExportPlan& _plan, const ExportProgress& _onProgress,
+	                              const std::shared_ptr<bool>& _cancel, std::string& _message)
+	{
+		const auto report = [&_onProgress](const float _progress, const std::string& _what)
+		{
+			if (_onProgress)
+				_onProgress(_progress, _what);
+		};
+
+		if (_plan.builds.empty())
+		{
+			_message = "There is nothing to write for that system.";
+			return false;
+		}
+
+		std::lock_guard lock(OfflineFolder::writeLock());
+
+		const auto dir = juce::File(juce::String(_plan.folder));
+
+		if (!dir.createDirectory())
+		{
+			_message = "Could not create " + _plan.folder;
+			return false;
+		}
+
+		OfflineFolder folder(_plan.folder);
+
+		const auto steps = static_cast<float>(_plan.builds.size() + _plan.products.size());
+		size_t step = 0;
+		size_t fetched = 0;
+		size_t present = 0;
+		std::string error;
+
+		for (const auto& [asset, login] : _plan.builds)
+		{
+			const auto name = OfflineFolder::archiveName(asset);
+
+			report(static_cast<float>(step) / steps, name);
+
+			if (folder.hasBuild(asset))
+			{
+				++present;
+				++step;
+				continue;
+			}
+
+			const auto progress = [&report, &name, step, steps](const float _progress)
+			{
+				report((static_cast<float>(step) + std::max(0.0f, _progress)) / steps, name);
+			};
+
+			if (!folder.fetchBuild(asset, login, error, progress, _cancel))
+			{
+				// What arrived so far stays written down: running it again carries on from there.
+				std::string ignored;
+				folder.save(ignored);
+
+				_message = name + ": " + error;
+				return false;
+			}
+
+			++fetched;
+			++step;
+		}
+
+		// A product that misses a picture or a file is still worth installing, so this is said rather
+		// than failed over.
+		std::string missing;
+
+		for (const auto& product : _plan.products)
+		{
+			report(static_cast<float>(step) / steps, product.product.name);
+
+			if (!storeProduct(folder, product, error) && missing.empty())
+				missing = error;
+
+			++step;
+		}
+
+		if (!folder.save(error))
+		{
+			_message = error;
+			return false;
+		}
+
+		report(1.0f, {});
+
+		_message = std::to_string(fetched) + (fetched == 1 ? " build" : " builds") + " written to " + _plan.folder;
+
+		if (present)
+			_message += ", " + std::to_string(present) + " were there already";
+
+		if (!missing.empty())
+			_message += ". Not everything a product brings arrived: " + missing;
+
+		Log::write("Offline install: " + _message);
+
+		return true;
+	}
+
+	bool PluginManager::exportOffline(const OfflineExport& _request, const ExportProgress& _onProgress,
+	                                  const std::shared_ptr<bool>& _cancel, std::string& _message) const
+	{
+		return runExport(exportPlanFor(_request), _onProgress, _cancel, _message);
+	}
+
+	void PluginManager::exportOfflineAsync(const OfflineExport& _request, ExportProgress _onProgress,
+	                                       std::shared_ptr<bool> _cancel, ResultCallback _onDone) const
+	{
+		auto onProgress = std::make_shared<ExportProgress>(std::move(_onProgress));
+		auto onDone = std::make_shared<ResultCallback>(std::move(_onDone));
+		auto alive = m_alive;
+
+		juce::Thread::launch([alive, onProgress, onDone, cancel = std::move(_cancel), plan = exportPlanFor(_request)]
+		{
+			const auto progress = [alive, onProgress](const float _progress, const std::string& _what)
+			{
+				juce::MessageManager::callAsync([alive, onProgress, _progress, _what]
+				{
+					if (*alive && *onProgress)
+						(*onProgress)(_progress, _what);
+				});
+			};
+
+			std::string message;
+
+			const auto success = runExport(plan, progress, cancel, message);
+
+			juce::MessageManager::callAsync([alive, onDone, success, message]
+			{
+				if (*alive && *onDone)
+					(*onDone)(success, message);
+			});
+		});
 	}
 }

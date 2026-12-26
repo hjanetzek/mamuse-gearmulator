@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,7 +36,12 @@ namespace pluginManager
 		           juceRmlUi::RmlComponent& _rmlComponent);
 		~DetailPage();
 
-		void show(const Product& _product, PluginManager& _pluginManager);
+		// _fx and _instr are what the row of the product in the list has ticked: the two chips here are
+		// the same choice as the two there, so the page opens with them and reports every click back
+		// (BUG-10635).
+		void show(const Product& _product, PluginManager& _pluginManager, bool _fx, bool _instr);
+
+		void setOnPartsChanged(std::function<void(bool _fx, bool _instr)> _callback) { m_onPartsChanged = std::move(_callback); }
 
 		Rml::Element* getBackButton() const { return m_back; }
 		Rml::Element* getPage() const { return m_page; }
@@ -66,6 +72,10 @@ namespace pluginManager
 			Rml::Element* state = nullptr;
 			Rml::Element* fxState = nullptr;
 			Rml::Element* installButton = nullptr;
+			Rml::Element* launchButton = nullptr;
+
+			// What the Launch button of a Standalone row starts, empty when it has nothing to start.
+			std::string launchProduct;
 		};
 
 		// One thing to install: which of the rows, and whether it is the effect build of that format
@@ -80,22 +90,31 @@ namespace pluginManager
 		void refreshRow(FormatRow& _row) const;
 		void refreshAll();
 
-		void setupFxToggle();
+		void setupPartToggles();
 
 		// Whether the effect builds are part of what this page is about: there has to be one, and
 		// the chip has to be ticked.
 		bool wantsFx() const { return !m_fxProduct.empty() && m_fxSelected; }
 
-		// Whether a row's install and upgrade take the effect build along: while the chip is ticked,
-		// and whenever it is installed, as in the list (BUG-10488).
+		// Whether the instrument is: always, unless there is an effect build to have instead and its
+		// own chip is unticked (BUG-10562).
+		bool wantsInstr() const { return m_fxProduct.empty() || m_instrSelected; }
+
+		// Whether a row's install and upgrade take a part along: while its chip is ticked, and
+		// whenever it is installed, as in the list (BUG-10488).
 		bool fxIncluded(const FormatRow& _row) const
 		{
-			return includesFxBuild(_row.fxOffered, wantsFx(), _row.fxInstalled);
+			return includesBuild(_row.fxOffered, wantsFx(), _row.fxInstalled);
 		}
 
-		// What the button in a row offers, which is about the plugin and, while the chip is ticked,
-		// about its effect build as well.
-		InstallAction actionFor(const FormatRow& _row) const;
+		bool instrIncluded(const FormatRow& _row) const { return includesBuild(true, wantsInstr(), _row.installed); }
+
+		// One of the two chips clicked. Either may be unticked, but not both.
+		void togglePart(bool& _selected, const bool& _other);
+
+		// What the button in a row offers, which is about the parts it includes. Nothing when it
+		// includes neither - see columnAction.
+		std::optional<InstallAction> actionFor(const FormatRow& _row) const;
 
 		// Installs what is queued one after the other, which is how a row fetches the plugin and
 		// its effect build without the two of them racing for the same folder.
@@ -103,6 +122,7 @@ namespace pluginManager
 
 		void onInstall(size_t _index);
 		void onRemove(size_t _index);
+		void onLaunch(size_t _index);
 		void onRemoveAll();
 
 		// The product's own folder: what is in it, and the zips taken of it. Separate from the
@@ -111,6 +131,7 @@ namespace pluginManager
 		void onBackup();
 		void onRestore(const std::string& _file);
 		void onRevealBackup(const std::string& _file) const;
+		void onOpenDataFolder() const;
 		void onDeleteBackup(const std::string& _file);
 		void onBrowse(size_t _index);
 		void setPath(FormatRow& _row, const std::string& _path);
@@ -125,6 +146,7 @@ namespace pluginManager
 		Rml::Element* m_back = nullptr;
 		Rml::Element* m_name = nullptr;
 		Rml::Element* m_description = nullptr;
+		Rml::Element* m_about = nullptr;
 		Rml::Element* m_meta = nullptr;
 		Rml::Element* m_status = nullptr;
 		Rml::Element* m_thumbnail = nullptr;
@@ -134,6 +156,7 @@ namespace pluginManager
 		Rml::Element* m_data = nullptr;
 		Rml::Element* m_dataSize = nullptr;
 		Rml::Element* m_backupButton = nullptr;
+		Rml::Element* m_openDataButton = nullptr;
 		Rml::Element* m_dataNote = nullptr;
 		Rml::Element* m_backupList = nullptr;
 
@@ -149,10 +172,14 @@ namespace pluginManager
 		std::vector<FormatRow> m_rows;
 
 		// The effect build of the plugin on show, if the archives hold one: "OsirusFX" next to
-		// "Osirus". Empty when there is none, and then the chip is not on the page at all.
+		// "Osirus". Empty when there is none, and then neither chip is on the page at all.
 		std::string m_fxProduct;
 		bool m_fxSelected = false;
+		bool m_instrSelected = true;
+		Rml::Element* m_partToggles = nullptr;
 		Rml::Element* m_fxToggle = nullptr;
+		Rml::Element* m_instrToggle = nullptr;
+		std::function<void(bool, bool)> m_onPartsChanged;
 
 		// What is still to be installed after the current download finishes.
 		std::vector<Job> m_pending;

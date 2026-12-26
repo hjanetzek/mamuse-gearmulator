@@ -76,10 +76,23 @@ namespace pluginLib
 			BinaryDataRef binaryData;
 		};
 
+		// Framework features a plugin can leave out. Set them in the plugin's constructor before getController(): with
+		// MIDI learn off no translator is created, and a disabled feature's saved state is neither written nor read
+		// (no MIDI device is reopened from an old project, the routing stays the default one). The editor hides
+		// their menu entries and settings.
+		struct Features
+		{
+			bool lockRegions = true; // "Lock region" in the context menus
+			bool physicalMidiPorts = true; // MIDI devices opened by the plugin itself
+			bool midiRoutingMatrix = true; // user-editable routing between device, editor, host and MIDI ports
+			bool midiLearn = true;
+			bool dspBridge = true; // running the device on a remote DSP bridge server
+		};
+
 		Processor(const BusesProperties& _busesProperties, Properties _properties);
 		~Processor() override;
 
-		void addMidiEvent(const synthLib::SMidiEvent& _ev);
+		virtual void addMidiEvent(const synthLib::SMidiEvent& _ev);
 
 		void handleIncomingMidiMessage(juce::MidiInput* _source, const juce::MidiMessage& _message);
 
@@ -116,6 +129,7 @@ namespace pluginLib
 
 		virtual void saveCustomData(std::vector<uint8_t>& _targetBuffer);
 		virtual void saveChunkData(baseLib::BinaryStream& s);
+		virtual bool getStateForSaving(std::vector<uint8_t>& _state);
 		virtual bool loadCustomData(const std::vector<uint8_t>& _sourceBuffer);
 		virtual void loadChunkData(baseLib::ChunkReader& _cr);
 
@@ -147,6 +161,10 @@ namespace pluginLib
 		float getOutputGain() const { return m_outputGain; }
 		void setOutputGain(const float _gain) { m_outputGain = _gain; }
 
+		// MIDI that a control of the editor makes for other devices: to the host and the physical MIDI output, not to
+		// the emulated device
+		void sendMidiOutput(const synthLib::SMidiEvent& _event);
+
 		// Teardown starts here: no MIDI reaches the translator, the controller or the device afterwards, and calls
 		// that are in progress have returned. Idempotent; destroyEditorState() and the destructor call it.
 		void shutdown();
@@ -155,6 +173,7 @@ namespace pluginLib
 		uint32_t getDspClockPercent() const;
 		uint64_t getDspClockHz() const;
 		bool canModifyDspClock() const;
+		bool usesResampler() const;
 
 		bool setPreferredDeviceSamplerate(float _samplerate);
 		float getPreferredDeviceSamplerate() const;
@@ -164,9 +183,17 @@ namespace pluginLib
 		void setResamplerMode(synthLib::Resampler::Mode _mode);
 		synthLib::Resampler::Mode getResamplerMode() const { return m_resamplerMode; }
 
+		// See synthLib::Device::canResetOnTransport(). Saved per instance, on unless the user turned it off
+		bool canResetOnTransport() const;
+		void setResetOnTransport(bool _enabled);
+		bool getResetOnTransport() const { return m_resetOnTransport; }
+
 		float getHostSamplerate() const { return m_hostSamplerate; }
 
 		const Properties& getProperties() const { return m_properties; }
+
+		void setFeatures(const Features& _features);
+		const Features& getFeatures() const { return m_features; }
 
 		virtual void processBpm(float _bpm) {}
 
@@ -230,6 +257,10 @@ namespace pluginLib
 		const synthLib::MidiRoutingMatrix& getMidiRoutingMatrix() const { return m_midiRoutingMatrix; }
 		synthLib::MidiRoutingMatrix& getMidiRoutingMatrix() { return m_midiRoutingMatrix; }
 
+		// Queues an event for the host's MIDI output, sent at the start of the next block, if the routing matrix lets
+		// its source reach the host. For something the editor does that a DAW should record. Any thread
+		void sendMidiToHost(const synthLib::SMidiEvent& _event);
+
 		MidiLearnTranslator* getMidiLearnTranslator() { return m_midiLearnTranslator.get(); }
 
 		std::string getMidiLearnFolder() const;
@@ -246,11 +277,17 @@ namespace pluginLib
 	private:
 		void prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) override;
 		void releaseResources() override;
+		void processorLayoutsChanged() override;
+
+		// The device output of each output channel. The output buses carry the outputs in the order they are declared,
+		// whether the host turned some off or not. A bus declared mono carries one output alone, the n-th of them the
+		// n-th output: a product offers its outputs singly that way, beside the stereo pairs, off by default. Empty while
+		// each channel carries its own, in order
+		void updateOutputMap();
 
 		//==============================================================================
 		bool isBusesLayoutSupported(const BusesLayout&) const override;
 	    void getStateInformation (juce::MemoryBlock& destData) override;
-	    void setStateInformation (const void* _data, int _sizeInBytes) override;
 	    void getCurrentProgramStateInformation (juce::MemoryBlock& destData) override;
 	    void setCurrentProgramStateInformation (const void* data, int sizeInBytes) override;
 		const juce::String getName() const override;
@@ -326,6 +363,7 @@ namespace pluginLib
 		void onDeviceInvalid(synthLib::Device* _device);
 
 	protected:
+		void setStateInformation(const void* _data, int _sizeInBytes) override;
 		synthLib::DeviceError m_deviceError = synthLib::DeviceError::None;
 		// Guards the lazy creation of m_device/m_plugin in getPlugin(). Without it, two concurrent
 		// first-callers (e.g. the audio thread and an MCP request thread) both see m_plugin == null during
@@ -341,6 +379,7 @@ namespace pluginLib
 		void replaceInvalidDevice(const synthLib::Device* _device);
 
 		const Properties m_properties;
+		Features m_features;
 		std::atomic<float> m_outputGain{1.0f};
 		std::atomic<float> m_inputGain{1.0f};
 		uint32_t m_dspClockPercent = 100;
@@ -351,11 +390,14 @@ namespace pluginLib
 		uint32_t m_firmwareIndex = 0;
 		float m_preferredDeviceSamplerate = 0.0f;
 		synthLib::Resampler::Mode m_resamplerMode = synthLib::Resampler::Mode::MameHq;
+		bool m_resetOnTransport = true;
 		float m_hostSamplerate = 0.0f;
 		MidiPorts m_midiPorts;
 		SkinVariables m_skinVariables;
 		MidiNotifier m_midiNotifier;
 		BypassBuffer m_bypassBuffer;
+		std::vector<uint32_t> m_outputMap;	// see updateOutputMap
+		juce::AudioBuffer<float> m_outputScratch;	// what the device renders while there is an output map
 		DeviceType m_deviceType = DeviceType::Local;
 		std::string m_remoteHost;
 		uint32_t m_remotePort = 0;

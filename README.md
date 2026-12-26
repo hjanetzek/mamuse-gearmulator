@@ -29,14 +29,22 @@ At the moment, the following devices are supported:
 * Osirus: Access Virus A,B,C
 * OsTIrus: Access Virus TI/TI2/Snow
 * Vavra: Waldorf microQ
+* Goldfinger: Waldorf Q
 * Xenia: Waldorf Microwave II/XT
 * Nodal Red 2x: Clavia Nord Lead/Rack 2x
 * JE-8086: Roland JP-8000
+* BlueGiant: Novation Supernova II and Nova II
 * 88emu: Roland MT-32 (both boards), CM-32L, CM-32P, CM-64, MV-30 and Sound Canvas family (SC-55, SC-88, SC-88pro, SC-8820, SC-8850 and variants)
+* Jade: Roland JD-990
+* SoniqVX: Ensoniq VFX, VFX-SD, SD-1 and SD-1/32
+* CandyVerb: Roland DEP-5
+* DigiSpace: Roland RE-3
+* OL-3S: Roland SE-70
+* Triplex-R-330, Triplex-D-330 and Triplex-X-330: Roland SRV-330, SDE-330, SDX-330
 
 ### Compiling
 
-The emulator compiles on any platform that supports C++17.
+The default build requires a C++20-capable compiler.
 
 The build system used is [cmake](https://cmake.org/).
 
@@ -56,10 +64,18 @@ Additional options to select which devices to build:
 | gearmulator_SYNTH_OSIRUS | Build Osirus | on |
 | gearmulator_SYNTH_OSTIRUS | Build OsTIrus | on |
 | gearmulator_SYNTH_VAVRA | Build Vavra | on |
+| gearmulator_SYNTH_GOLDFINGER | Build Goldfinger | on |
 | gearmulator_SYNTH_XENIA | Build Xenia | on |
 | gearmulator_SYNTH_NODALRED2X | Build Nodal Red 2x | on |
 | gearmulator_SYNTH_JE8086 | Build JE-8086 | on |
+| gearmulator_SYNTH_NOVA | Build BlueGiant | on |
 | gearmulator_SYNTH_88EMU | Build 88emu | on |
+| gearmulator_SYNTH_JADE | Build Jade | on |
+| gearmulator_SYNTH_SONIQVX | Build SoniqVX | on |
+| gearmulator_SYNTH_CANDYVERB | Build CandyVerb | on |
+| gearmulator_SYNTH_DIGISPACE | Build DigiSpace | on |
+| gearmulator_SYNTH_OL3S | Build OL-3S | on |
+| gearmulator_SYNTH_SXX330 | Build all three Triplex plugins | on |
 | gearmulator_COMPONENT_DSPBRIDGE | Build the DSPBridge server and the device plugins it loads | on |
 
 ### Join us on Discord

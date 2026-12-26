@@ -79,6 +79,9 @@ namespace jucePluginEditorLib
 
 		Rml::Element* getElement() const;
 
+		// The cell of character _x/_y as fractions of the display's width and height, to lay something over it
+		juce::Rectangle<float> getCharArea(uint32_t _x, uint32_t _y) const;
+
 	protected:
 		// Left click or context menu on the display. The default shows the
 		// subclass's getOverrideText() for a few seconds; override to put the
@@ -94,6 +97,7 @@ namespace jucePluginEditorLib
 		};
 
 		void setSize(uint32_t _width, uint32_t _height);
+		void updateColors();
 		void paint(const juce::Image& _image, juce::Graphics& _g);
 		juce::Path createPath(uint8_t _character) const;
 
@@ -131,6 +135,8 @@ namespace jucePluginEditorLib
 
 		uint32_t m_charBgColor = 0xff000000;
 		uint32_t m_charColor = 0xff000000;
+
+		Rml::Element* m_parent = nullptr;	// carries the lcd color properties, re-read on paint
 
 		// Cursor state. Defaults match the HD44780 power-on state: display on,
 		// cursor off, no blink, no visible cell.

@@ -20,7 +20,7 @@ body {
 	font-family: Roboto;
 	font-size: 14dp;
 	color: #d2d2d2;
-	width: 900dp;
+	width: 1080dp;
 	height: 100%;
 	overflow: hidden;
 	decorator: vertical-gradient( #1c1c1c #131313 );
@@ -54,7 +54,7 @@ body {
 	color: #7e7e7e;
 }
 
-/* Install selected and Upgrade all, at the right end of the same bar the format chips are in: they
+/* Install selected and Update all, at the right end of the same bar the format chips are in: they
    are what those chips decide the scope of. Dim when there is nothing for them to do, like the
    buttons in the All column of a row. */
 .bulk-button {
@@ -379,30 +379,68 @@ scrollbarhorizontal sliderbar {
 }
 
 /* Thumbnail. Never shrunk: a row with a long status line beside it would otherwise squeeze the
-   image into a sliver. The frame is the same size on every row whatever shape the art is, and
-   the picture is inset far enough inside it never to reach the corners: rounding the picture
-   itself would mean clipping it to the curve, and that goes through the clip-mask calls the
-   JUCE software renderer does not implement. A mount around it does the same job anywhere. */
+   image into a sliver. A square of the same size on every row, as the art is square now, with no
+   frame of its own: the pictures bring their own. A product without one, such as the bridge, leaves
+   the square empty so that the names still line up. Positioned, so the ROM dot can sit on its
+   corner. */
 .plugin-thumbnail {
+	position: relative;
 	flex: 0 0 auto;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	box-sizing: border-box;
 	width: 64dp;
-	height: 48dp;
-	padding: 4dp;
-	decorator: vertical-gradient( #202020 #161616 );
-	border: 1dp #343434;
-	border-radius: 6dp;
+	height: 64dp;
+}
+
+/* Whether the plugin has a ROM to boot (BUG-10495): a red dot on the corner for none, an amber one
+   when this program is not allowed to look. Nothing for a ROM that is there, which is what most rows
+   are and needs no saying. An SVG rather than a box with round corners, which RmlUi draws as a
+   rounded square at this size: a white disc in a dark ring, the disc tinted and the ring, dark,
+   staying dark, so it stands apart from the picture. */
+.rom-dot {
+	display: none;
+	position: absolute;
+	top: -3dp;
+	right: -3dp;
+	width: 14dp;
+	height: 14dp;
+	image-color: #d24a4b;
+}
+
+.plugin-thumbnail.rom-missing .rom-dot, .plugin-thumbnail.rom-unreadable .rom-dot {
+	display: block;
+}
+
+.plugin-thumbnail.rom-unreadable .rom-dot {
+	image-color: #e8b04a;
 }
 
 /* Only the maxima are given, so the layout keeps the aspect the file has and fits it to
-   whichever side runs out first - a wide screenshot ends up with a band above and below it
-   rather than squashed into a shape it never had. */
+   whichever side runs out first. */
 .thumbnail-image {
-	max-width: 54dp;
-	max-height: 38dp;
+	max-width: 64dp;
+	max-height: 64dp;
+}
+
+/* A product without a picture keeps its square, empty. */
+.thumbnail-image.none {
+	display: none;
+}
+
+/* Rounds the corners of the picture like the rows and buttons around it. On the picture's own box
+   rather than the square it sits in, which the ROM dot hangs over the corner of. Clipping goes
+   through the clip mask, which the GPU renderers have and the JUCE software renderer does not:
+   there the picture stays square, which is all that is lost. Shrinks to the picture, so the
+   corners are the picture's whatever shape it is. */
+.thumbnail-clip {
+	display: flex;
+	overflow: hidden;
+	border-radius: 10dp;
+}
+
+#detail-thumbnail .thumbnail-clip {
+	border-radius: 18dp;
 }
 
 /* Plugin info */
@@ -523,7 +561,7 @@ scrollbarhorizontal sliderbar {
    format leaves the column empty rather than moving the ones after it. */
 .format-col {
 	display: inline-block;
-	width: 74dp;
+	width: 84dp;
 	margin-right: 6dp;
 	vertical-align: top;
 	text-align: center;
@@ -543,14 +581,53 @@ scrollbarhorizontal sliderbar {
 	decorator: vertical-gradient( #242424 #1a1a1a );
 }
 
-/* The effect build, offered where there is one. Drawn as a format chip because that is what it
-   behaves like - ticked or not - but it sits with the name rather than in the columns, since it
-   is about the whole row rather than about one format. */
-.fx-toggle {
-	/* .plugin-info is a flex column, whose children are stretched to its width unless they say
-	   otherwise. A chip is as wide as the word in it. */
-	align-self: flex-start;
+/* The instrument and its effect build, offered where there is one. Drawn as format chips because
+   that is what they behave like - ticked or not - but they sit with the name rather than in the
+   columns, since they are about the whole row rather than about one format. */
+.part-toggles {
+	display: flex;
+	flex-direction: row;
+	gap: 4dp;
 	margin-top: 2dp;
+}
+
+/* At the right of the space beside the picture rather than after the name: that space is as wide on
+   every row, since every row lays out a column for every format, so the chips of one row sit under
+   those of the next whatever the names are. On a line of their own, too, when a name leaves them none. */
+.plugin-title .part-toggles {
+	margin-left: auto;
+}
+
+#detail-part-toggles.hidden {
+	display: none;
+}
+
+/* The box in front of every chip that can be ticked, empty or with a tick: ticked and installed are
+   two different things, and the fill and border of a chip alone did not tell them apart well enough
+   to see which of the two a chip was saying (BUG-10562). */
+.format-label .tick-box {
+	display: inline-block;
+	width: 9dp;
+	height: 9dp;
+	margin-right: 4dp;
+	vertical-align: -1dp;
+	border: 1dp #5c5c5c;
+	border-radius: 2dp;
+}
+
+.format-label .tick-box .tick {
+	display: none;
+	width: 9dp;
+	height: 9dp;
+}
+
+.format-label.checked .tick-box {
+	border-color: #b5e853;
+}
+
+.format-label.checked .tick-box .tick {
+	display: block;
+	image-color: #b5e853;
 }
 
 .format-label.checked {
@@ -595,24 +672,18 @@ scrollbarhorizontal sliderbar {
 	decorator: vertical-gradient( #6b5320 #46340f );
 }
 
-/* Beside the name in the chip: a tick when the newest version is installed, an arrow when a newer
-   one is waiting. Coloured on their own, so they read on every one of the four chip states.
+/* Beside the name in the chip: an arrow when a newer version is waiting. Coloured on its own, so it
+   reads on every one of the four chip states. It is in the template and hidden by default; the
+   state class the controller sets decides whether it is shown.
 
-   Both are in the template and hidden by default; the state classes the controller sets decide
-   which one is shown. A chip that is installed but cannot say which version it is has neither
-   class, so it gets no icon - which is the point of a separate "current" rather than reading it
-   as "installed and not outdated". */
+   The newest version installed had a tick here, which beside the box that says whether the chip is
+   ticked read as a second one (BUG-10562). The version under the chip turning green says it now. */
 .format-label .state-icon {
 	display: none;
 	width: 10dp;
 	height: 10dp;
 	margin-left: 3dp;
 	vertical-align: -1dp;
-}
-
-.format-label.current .state-icon.current {
-	display: inline-block;
-	image-color: #b5e853;
 }
 
 .format-label.outdated .state-icon.outdated {
@@ -729,7 +800,7 @@ scrollbarhorizontal sliderbar {
    same size whatever is drawn on them, so the column keeps its height, and the icon is
    centred on the box rather than on the baseline of text that is not there - that left every
    one of them a couple of pixels high, by an amount that looked different per drawing. */
-.format-action, .format-remove {
+.format-action, .format-remove, .format-launch {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -754,6 +825,16 @@ scrollbarhorizontal sliderbar {
 .format-remove:hover {
 	background-color: #2a1414;
 	border-color: #ac4142;
+}
+
+/* Starts the standalone app (BUG-10605), so only in the column of a format that has one installed:
+   every other column has nothing to start. Three buttons still fit the width of a column. */
+.format-col .format-launch {
+	display: none;
+}
+
+.format-col.can-launch .format-launch {
+	display: inline-flex;
 }
 
 /* Buttons */
@@ -890,18 +971,13 @@ scrollbarhorizontal sliderbar {
 	align-items: center;
 	justify-content: center;
 	flex: 0 0 auto;
-	box-sizing: border-box;
-	width: 160dp;
-	height: 120dp;
-	padding: 6dp;
-	decorator: vertical-gradient( #202020 #161616 );
-	border: 1dp #343434;
-	border-radius: 8dp;
+	width: 128dp;
+	height: 128dp;
 }
 
 #detail-thumbnail .thumbnail-image {
-	max-width: 146dp;
-	max-height: 106dp;
+	max-width: 128dp;
+	max-height: 128dp;
 }
 
 #detail-text {
@@ -915,6 +991,17 @@ scrollbarhorizontal sliderbar {
 	display: block;
 	font-size: 13dp;
 	color: #aaa;
+}
+
+/* A paragraph on the hardware and its history, under the line that says what it is. */
+#detail-about {
+	display: block;
+	font-size: 12dp;
+	color: #999;
+}
+
+#detail-about.hidden {
+	display: none;
 }
 
 #detail-meta {
@@ -948,6 +1035,11 @@ scrollbarhorizontal sliderbar {
 
 /* While a backup or a restore is running. Zipping a few hundred megabytes takes long enough
    that the buttons have to say so, rather than looking ready and doing nothing. */
+/* Open folder, beside Back up now. */
+#detail-data-open {
+	margin-right: 8dp;
+}
+
 #detail-data .dialog-button.disabled, #detail-data .dialog-button.disabled:hover {
 	color: #555;
 	background-color: #262626;
@@ -1049,10 +1141,6 @@ scrollbarhorizontal sliderbar {
 }
 
 /* Not in the row at all for a plugin the archives hold no effect build for. */
-#detail-fx-toggle.hidden {
-	display: none;
-}
-
 /* Only the heading uses this; the rows have an input in its place. */
 .detail-location {
 	color: #666;
@@ -1140,6 +1228,17 @@ scrollbarhorizontal sliderbar {
 
 .detail-row.is-installed .detail-remove {
 	opacity: 1;
+}
+
+/* Starts the standalone app (BUG-10605), so only in the row of a format that has one installed. */
+.detail-launch {
+	display: none;
+	margin-left: 6dp;
+	vertical-align: middle;
+}
+
+.detail-row.can-launch .detail-launch {
+	display: inline-block;
 }
 
 #detail-status {
@@ -1277,9 +1376,166 @@ scrollbarhorizontal sliderbar {
 	border-color: #24506a;
 }
 
+/* ---------------------------------------------------------------- README */
+
+/* Positioned like the halves of the changelog page, for the same reason. */
+#readme-text {
+	position: absolute;
+	top: 54dp;
+	right: 12dp;
+	bottom: 12dp;
+	left: 12dp;
+	overflow-y: auto;
+	padding-right: 8dp;
+	font-size: 12dp;
+	color: #d2d2d2;
+}
+
+#readme-status {
+	font-size: 11dp;
+	color: #63c0f5;
+}
+
+/* What markdown::toRml makes of a README, one class per kind of Markdown. */
+.md-h1, .md-h2, .md-h3, .md-h4 {
+	display: block;
+	font-weight: bold;
+	color: #eaeaea;
+}
+
+.md-h1 {
+	font-size: 18dp;
+	margin: 2dp 0dp 8dp 0dp;
+}
+
+.md-h2 {
+	font-size: 15dp;
+	color: #b5e853;
+	margin: 16dp 0dp 6dp 0dp;
+	padding-bottom: 3dp;
+	border-bottom: 1dp #333333;
+}
+
+.md-h3 {
+	font-size: 13dp;
+	margin: 12dp 0dp 4dp 0dp;
+}
+
+.md-h4 {
+	font-size: 12dp;
+	margin: 10dp 0dp 4dp 0dp;
+}
+
+.md-p {
+	display: block;
+	margin: 0dp 0dp 8dp 0dp;
+}
+
+/* The marker hangs in the margin, so a long item wraps under its own text. */
+.md-li {
+	display: block;
+	position: relative;
+	padding-left: 18dp;
+	margin-bottom: 3dp;
+}
+
+.md-li .md-p {
+	margin: 0dp;
+}
+
+/* After a list as much space as after a paragraph. */
+.md-li + .md-p, .md-li + .md-table, .md-li + .md-pre, .md-li + .md-quote {
+	margin-top: 8dp;
+}
+
+.md-marker {
+	position: absolute;
+	top: 0dp;
+	left: 2dp;
+	color: #8e8e8e;
+}
+
+.md-strong {
+	font-weight: bold;
+	color: #eaeaea;
+}
+
+.md-em {
+	font-style: italic;
+}
+
+.md-code {
+	color: #d7a13b;
+}
+
+.md-pre {
+	display: block;
+	white-space: pre-wrap;
+	margin: 0dp 0dp 8dp 0dp;
+	padding: 6dp 8dp;
+	font-size: 11dp;
+	color: #d7a13b;
+	background-color: #1b1b1b;
+	border: 1dp #2a2a2a;
+}
+
+.md-link {
+	color: #63c0f5;
+	cursor: pointer;
+}
+
+.md-link:hover {
+	text-decoration: underline;
+}
+
+.md-quote {
+	display: block;
+	margin: 0dp 0dp 8dp 0dp;
+	padding-left: 10dp;
+	color: #999999;
+	border-left: 3dp #333333;
+}
+
+.md-hr {
+	display: block;
+	height: 1dp;
+	margin: 10dp 0dp;
+	background-color: #333333;
+}
+
+.md-table {
+	display: table;
+	width: 100%;
+	margin: 0dp 0dp 10dp 0dp;
+}
+
+.md-table tr {
+	display: table-row;
+}
+
+.md-table td {
+	display: table-cell;
+	padding: 3dp 6dp;
+	border-bottom: 1dp #262626;
+}
+
+.md-table td.md-th {
+	font-weight: bold;
+	color: #eaeaea;
+	border-bottom: 1dp #444444;
+}
+
+.md-center {
+	text-align: center;
+}
+
+.md-right {
+	text-align: right;
+}
+
 /* ---------------------------------------------------------------- preferences */
 
-#preferences-intro, #backup-folder-intro {
+#preferences-intro, #backup-folder-intro, #download-folder-intro {
 	display: block;
 	font-size: 12dp;
 	color: #999;
@@ -1330,13 +1586,20 @@ scrollbarhorizontal sliderbar {
 	vertical-align: middle;
 }
 
+/* "Off" in the downloads row is as wide as "Default", so the notes line up. */
+.preference-default {
+	box-sizing: border-box;
+	min-width: 72dp;
+	text-align: center;
+}
+
 /* Not padded like the sections further down, so its row lines up with the format rows above. */
-#backup-folder-section {
+#backup-folder-section, #download-folder-section {
 	display: block;
 	margin-top: 24dp;
 }
 
-#backup-folder-title {
+#backup-folder-title, #download-folder-title {
 	padding: 0 4dp;
 }
 
@@ -1346,6 +1609,100 @@ scrollbarhorizontal sliderbar {
 	font-size: 11dp;
 	color: #666;
 	vertical-align: middle;
+}
+
+/* ---------------------------------------------------------------- offline (BUG-10543) */
+
+.offline-section {
+	display: block;
+	margin-bottom: 18dp;
+}
+
+.offline-title {
+	display: block;
+	font-size: 13dp;
+	font-weight: bold;
+	color: #b5e853;
+	margin-bottom: 4dp;
+	padding: 0 4dp;
+}
+
+.offline-intro {
+	display: block;
+	font-size: 12dp;
+	color: #999;
+	padding: 4dp;
+}
+
+.offline-row {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 6dp;
+	padding: 5dp 4dp;
+}
+
+/* The same width as the format column of the rows in Preferences, so the two pages line up. */
+.offline-label {
+	flex: 0 0 auto;
+	width: 90dp;
+	font-size: 12dp;
+	color: #b5e853;
+}
+
+.offline-value {
+	flex: 1 1 auto;
+	min-width: 0dp;
+	font-size: 12dp;
+	color: #d2d2d2;
+}
+
+/* A long status beside them wraps rather than squeezing them. */
+.offline-row button {
+	flex: 0 0 auto;
+	white-space: nowrap;
+}
+
+/* Chips that wrap onto as many lines as there are products, each one ticked or not on its own. */
+.offline-chips {
+	display: flex;
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: 4dp;
+	flex: 1 1 auto;
+	min-width: 0dp;
+}
+
+.offline-chips .format-label {
+	flex: 0 0 auto;
+}
+
+/* One system at a time: the ticked one is the one the folder is for. */
+#offline-systems .format-label.checked {
+	color: #b5e853;
+	border-color: #b5e853;
+}
+
+#offline-write.disabled, #offline-write.disabled:hover {
+	color: #555;
+	decorator: vertical-gradient( #26262600 #26262600 );
+	background-color: #262626;
+	border-color: #333333;
+}
+
+/* Only there while a folder is being written. */
+.offline-progress {
+	flex: 0 0 auto;
+	width: 430dp;
+	visibility: hidden;
+}
+
+.offline-progress.active {
+	visibility: visible;
+}
+
+#offline-online.hidden {
+	display: none;
 }
 
 /* Popup menu (the version picker). Styled here because this app opts out of the shared plugin
@@ -1537,7 +1894,7 @@ scrollbarhorizontal sliderbar {
 	padding: 4dp;
 }
 
-#donator-logins-title, #backup-folder-title {
+#donator-logins-title, #backup-folder-title, #download-folder-title {
 	display: block;
 	font-size: 13dp;
 	font-weight: bold;
@@ -1759,7 +2116,7 @@ scrollbarhorizontal sliderbar {
    available. */
 
 .header-button, .dialog-button, .bulk-button, .install-button, .detail-install, .detail-browse,
-.preference-browse, .preference-default, .format-action {
+.preference-browse, .preference-default, .format-action, .format-launch {
 	decorator: vertical-gradient( #2c2c2c #1f1f1f );
 	border: 1dp #3b3b3b;
 	border-radius: 3dp;
@@ -1767,7 +2124,7 @@ scrollbarhorizontal sliderbar {
 }
 
 .header-button:hover, .dialog-button:hover, .bulk-button:hover, .detail-browse:hover,
-.preference-browse:hover, .preference-default:hover {
+.preference-browse:hover, .preference-default:hover, .format-launch:hover {
 	decorator: vertical-gradient( #363636 #272727 );
 	border-color: #5a5a5a;
 	color: #e0e0e0;
@@ -1876,14 +2233,14 @@ scrollbarhorizontal sliderbar {
 /* On its own in a square button, where there is no word to sit beside and the box does the
    centring, so the nudge the baseline needed is not wanted. */
 .format-action .btn-icon, .format-remove .btn-icon, .detail-remove .btn-icon,
-.detail-browse .btn-icon {
+.detail-browse .btn-icon, .format-launch .btn-icon {
 	margin-right: 0dp;
 	width: 15dp;
 	height: 15dp;
 	vertical-align: middle;
 }
 
-.header-button:hover .btn-icon, .dialog-button:hover .btn-icon {
+.header-button:hover .btn-icon, .dialog-button:hover .btn-icon, .format-launch:hover .btn-icon {
 	image-color: #e0e0e0;
 }
 
@@ -1967,17 +2324,72 @@ scrollbarhorizontal sliderbar {
 	color: #9ac348;
 }
 
-/* The FX chip ticked, in the accent rather than a lighter grey: grey on grey left it looking the same
-   ticked or not, and nobody could tell whether the effect builds were part of what the buttons do
-   (BUG-10488). After the format chip rules, which it would otherwise lose to. */
-.fx-toggle.checked {
+/* The two part chips ticked, in the accent rather than a lighter grey: grey on grey left them looking
+   the same ticked or not, and nobody could tell whether the effect builds were part of what the
+   buttons do (BUG-10488). After the format chip rules, which they would otherwise lose to. */
+.part-toggles .format-label.checked {
 	color: #b5e853;
 	border-color: #b5e853;
 	decorator: vertical-gradient( #2a3318 #1e2412 );
 }
 
-.fx-toggle.checked.installed {
+.part-toggles .format-label.checked.installed {
 	color: #d4f28c;
 	border-color: #b5e853;
 	decorator: vertical-gradient( #3d4a22 #2c3618 );
+}
+
+/* Only the effect build ticked, and it does not come in this format: the button is there, so the
+   column keeps its shape, but plainly not for pressing. */
+.format-action.nothing, .format-action.nothing:hover {
+	decorator: vertical-gradient( #24242400 #1a1a1a00 );
+	border-color: #2b2b2b;
+}
+
+.format-action.nothing .btn-icon, .format-action.nothing:hover .btn-icon {
+	image-color: #4f4f4f;
+}
+
+/* The same in a row of the detail page. */
+.detail-install.disabled, .detail-install.disabled:hover {
+	color: #555;
+	decorator: vertical-gradient( #26262600 #26262600 );
+	background-color: #262626;
+	border-color: #333333;
+}
+
+/* ---------------------------------------------------------------- nothing to press yet
+
+   Preferences and Offline open pages that are built from the first catalog, and Select all has no
+   rows to tick until then: while it is on its way they do nothing, so they look it. Last in the file
+   so that no hover rule above lights them up again. Refresh, while one is running, the same. */
+.header-button.disabled, .header-button.disabled:hover, .header-button.busy:hover {
+	decorator: vertical-gradient( #252525 #1c1c1c );
+	border-color: #333333;
+	color: #555;
+	cursor: arrow;
+}
+
+.header-button.disabled .btn-icon, .header-button.disabled:hover .btn-icon,
+.header-button.busy .btn-icon, .header-button.busy:hover .btn-icon {
+	image-color: #555;
+}
+
+.select-all.disabled, .select-all.disabled:hover {
+	opacity: 0.5;
+	border-color: #333333;
+	color: #8e8e8e;
+	cursor: arrow;
+}
+
+/* ---------------------------------------------------------------- room at the end
+
+   Whatever scrolls ends with an empty element, so that scrolled to the end the last line has some
+   space under it and reads as the end rather than as cut off by the window. An element rather than
+   padding or a margin on the last child: RmlUi leaves both out of what can be scrolled to, which put
+   the last row flush against the bottom edge. */
+.scroll-end {
+	display: block;
+	flex: 0 0 auto;
+	height: 32dp;
 }

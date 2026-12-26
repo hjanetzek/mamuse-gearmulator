@@ -48,6 +48,7 @@ namespace pluginManager
 		, m_back(_doc.GetElementById("detail-back"))
 		, m_name(_doc.GetElementById("detail-name"))
 		, m_description(_doc.GetElementById("detail-description"))
+		, m_about(_doc.GetElementById("detail-about"))
 		, m_meta(_doc.GetElementById("detail-meta"))
 		, m_status(_doc.GetElementById("detail-status"))
 		, m_thumbnail(_doc.GetElementById("detail-thumbnail"))
@@ -57,9 +58,12 @@ namespace pluginManager
 		, m_data(_doc.GetElementById("detail-data"))
 		, m_dataSize(_doc.GetElementById("detail-data-size"))
 		, m_backupButton(_doc.GetElementById("detail-backup"))
+		, m_openDataButton(_doc.GetElementById("detail-data-open"))
 		, m_dataNote(_doc.GetElementById("detail-data-note"))
 		, m_backupList(_doc.GetElementById("detail-backup-list"))
+		, m_partToggles(_doc.GetElementById("detail-part-toggles"))
 		, m_fxToggle(_doc.GetElementById("detail-fx-toggle"))
+		, m_instrToggle(_doc.GetElementById("detail-instr-toggle"))
 	{
 		if (m_removeAll)
 			juceRmlUi::EventListener::Add(m_removeAll, Rml::EventId::Click, [this](Rml::Event&) { onRemoveAll(); });
@@ -67,18 +71,32 @@ namespace pluginManager
 		if (m_backupButton)
 			juceRmlUi::EventListener::Add(m_backupButton, Rml::EventId::Click, [this](Rml::Event&) { onBackup(); });
 
-		if (m_fxToggle)
-		{
-			juceRmlUi::EventListener::Add(m_fxToggle, Rml::EventId::Click, [this](Rml::Event&)
-			{
-				m_fxSelected = !m_fxSelected;
-				m_fxToggle->SetClass("checked", wantsFx());
+		if (m_openDataButton)
+			juceRmlUi::EventListener::Add(m_openDataButton, Rml::EventId::Click, [this](Rml::Event&) { onOpenDataFolder(); });
 
-				// Every row says something different now: what its button offers, and what the trash
-				// can beside it would take.
-				refreshAll();
-			});
-		}
+		if (m_fxToggle)
+			juceRmlUi::EventListener::Add(m_fxToggle, Rml::EventId::Click, [this](Rml::Event&) { togglePart(m_fxSelected, m_instrSelected); });
+
+		if (m_instrToggle)
+			juceRmlUi::EventListener::Add(m_instrToggle, Rml::EventId::Click, [this](Rml::Event&) { togglePart(m_instrSelected, m_fxSelected); });
+	}
+
+	void DetailPage::togglePart(bool& _selected, const bool& _other)
+	{
+		// Not both off: a page whose buttons install nothing is not a choice anybody makes.
+		if (_selected && !_other)
+			return;
+
+		_selected = !_selected;
+
+		if (m_onPartsChanged)
+			m_onPartsChanged(m_fxSelected, m_instrSelected);
+
+		setupPartToggles();
+
+		// Every row says something different now: what its button offers, and what the trash can
+		// beside it would take.
+		refreshAll();
 	}
 
 	DetailPage::~DetailPage()
@@ -86,7 +104,7 @@ namespace pluginManager
 		*m_alive = false;
 	}
 
-	void DetailPage::show(const Product& _product, PluginManager& _pluginManager)
+	void DetailPage::show(const Product& _product, PluginManager& _pluginManager, const bool _fx, const bool _instr)
 	{
 		if (!m_page || !m_formats)
 			return;
@@ -99,7 +117,8 @@ namespace pluginManager
 		// none, and an install queue from the page before is not about this one.
 		m_pending.clear();
 		m_fxProduct = _pluginManager.getCatalog().fxProductOf(_product.product);
-		m_fxSelected = false;
+		m_fxSelected = _fx;
+		m_instrSelected = _instr || !_fx;
 
 		// One task per product shown, so an install started here is forgotten when the page moves on.
 		m_installTask = std::make_unique<InstallTask>(_pluginManager, m_rmlComponent);
@@ -111,6 +130,14 @@ namespace pluginManager
 
 		setText(m_name, _product.name.empty() ? _product.product : _product.name);
 		setText(m_description, _product.description);
+
+		// What the hardware was and where it came from (BUG-10476). Most lists have none, and an
+		// empty block would still take a gap in the column.
+		setText(m_about, _product.about);
+
+		if (m_about)
+			m_about->SetClass("hidden", _product.about.empty());
+
 		setStatus({});
 
 		if (m_meta)
@@ -154,7 +181,7 @@ namespace pluginManager
 
 		updateThumbnail();
 
-		setupFxToggle();
+		setupPartToggles();
 
 		m_rows.clear();
 
@@ -192,19 +219,26 @@ namespace pluginManager
 		refreshBackups();
 	}
 
-	// Both the setup and the click: what the chip says and whether it is there at all depend on
-	// the product, and ticking it changes what every row below says about itself.
-	void DetailPage::setupFxToggle()
+	// Both the setup and the click: what the chips say and whether they are there at all depend on
+	// the product, and ticking one changes what every row below says about itself.
+	void DetailPage::setupPartToggles()
 	{
-		if (!m_fxToggle)
-			return;
+		// Named after the products they fetch rather than labelled "Instrument" and "FX": this page is
+		// the one that shows a plugin in full, and the archives hold the two under those names.
+		if (m_instrToggle)
+		{
+			setText(m_instrToggle->QuerySelector(".part-name"), m_product.name.empty() ? m_product.product : m_product.name);
+			m_instrToggle->SetClass("checked", wantsInstr());
+		}
 
-		// Named after the product it fetches rather than labelled "FX": this page is the one that
-		// shows a plugin in full, and the archives hold the effect build under that name.
-		setText(m_fxToggle, m_fxProduct.empty() ? std::string("FX") : m_fxProduct);
+		if (m_fxToggle)
+		{
+			setText(m_fxToggle->QuerySelector(".part-name"), m_fxProduct.empty() ? std::string("FX") : m_fxProduct);
+			m_fxToggle->SetClass("checked", wantsFx());
+		}
 
-		m_fxToggle->SetClass("hidden", m_fxProduct.empty());
-		m_fxToggle->SetClass("checked", wantsFx());
+		if (m_partToggles)
+			m_partToggles->SetClass("hidden", m_fxProduct.empty());
 
 		if (m_formats)
 			m_formats->SetClass("has-fx", !m_fxProduct.empty());
@@ -230,6 +264,7 @@ namespace pluginManager
 		_row.state = element->QuerySelector(".detail-state");
 		_row.fxState = element->QuerySelector(".detail-fx-state");
 		_row.installButton = element->QuerySelector(".detail-install");
+		_row.launchButton = element->QuerySelector(".detail-launch");
 
 		setText(element->QuerySelector(".detail-format"), _row.format);
 
@@ -263,6 +298,9 @@ namespace pluginManager
 
 		if (auto* remove = element->QuerySelector(".detail-remove"))
 			juceRmlUi::EventListener::Add(remove, Rml::EventId::Click, [this, index](Rml::Event&) { onRemove(index); });
+
+		if (_row.launchButton)
+			juceRmlUi::EventListener::Add(_row.launchButton, Rml::EventId::Click, [this, index](Rml::Event&) { onLaunch(index); });
 
 		m_rows.push_back(std::move(_row));
 
@@ -323,12 +361,14 @@ namespace pluginManager
 		if (_row.installButton)
 		{
 			// The same rules the list goes by, in words rather than as an icon. Only the newest
-			// version is offered here, so a downgrade is not one of the answers.
+			// version is offered here, so a downgrade is not one of the answers - and with only the
+			// effect build ticked, a format it does not come in has none at all.
 			const auto action = actionFor(_row);
 
-			_row.installButton->SetInnerRML(action == InstallAction::Install ? "Install"
-				: (action == InstallAction::Upgrade ? "Upgrade" : "Reinstall"));
+			_row.installButton->SetInnerRML(!action ? "-" : (*action == InstallAction::Install ? "Install"
+				: (*action == InstallAction::Upgrade ? "Update" : "Reinstall")));
 
+			_row.installButton->SetClass("disabled", !action);
 			_row.installButton->SetClass("upgrade", action == InstallAction::Upgrade);
 
 			// The same version again, which is neither of the other two answers and is coloured as
@@ -336,21 +376,45 @@ namespace pluginManager
 			_row.installButton->SetClass("reinstall", action == InstallAction::Reinstall);
 		}
 
-		// What the trash can acts on, which is both of them while the chip is ticked.
+		// What the trash can acts on: each part whose chip is ticked.
 		if (_row.element)
-			_row.element->SetClass("is-installed", _row.installed || (wantsFx() && _row.fxInstalled));
+			_row.element->SetClass("is-installed", (wantsInstr() && _row.installed) || (wantsFx() && _row.fxInstalled));
+
+		// The standalone app of a ticked part, the instrument first (BUG-10605).
+		_row.launchProduct.clear();
+
+		if (PlatformUtils::formatFromString(_row.format) == PluginFormat::Standalone)
+		{
+			for (const auto& [product, included] : {std::make_pair(m_product.product, wantsInstr() && _row.installed),
+			                                        std::make_pair(m_fxProduct, wantsFx() && _row.fxInstalled)})
+			{
+				if (included && !m_pluginManager->getStartableProgram(product).empty())
+				{
+					_row.launchProduct = product;
+					break;
+				}
+			}
+		}
+
+		if (_row.element)
+			_row.element->SetClass("can-launch", !_row.launchProduct.empty());
+
+		if (_row.launchButton)
+			_row.launchButton->SetAttribute("title", "Launch " + _row.launchProduct);
 	}
 
-	InstallAction DetailPage::actionFor(const FormatRow& _row) const
+	std::optional<InstallAction> DetailPage::actionFor(const FormatRow& _row) const
 	{
 		const auto plugin = m_pluginManager->installAction(m_product.product, _row.format, _row.installed,
 			_row.installedVersion, _row.newest);
 
-		if (!fxIncluded(_row))
-			return plugin;
+		const auto withFx = fxIncluded(_row);
 
-		return combineInstallActions(plugin, m_pluginManager->installAction(m_fxProduct, _row.format, _row.fxInstalled,
-			_row.fxInstalledVersion, _row.newest));
+		const auto fx = withFx
+			? m_pluginManager->installAction(m_fxProduct, _row.format, _row.fxInstalled, _row.fxInstalledVersion, _row.newest)
+			: InstallAction::Reinstall;
+
+		return columnAction(instrIncluded(_row), plugin, withFx, fx);
 	}
 
 	void DetailPage::refreshAll()
@@ -358,7 +422,13 @@ namespace pluginManager
 		for (auto& row : m_rows)
 			refreshRow(row);
 
-		// Filled while an effect build is on the disk, as in the list.
+		// Filled while a part is on the disk, as in the list.
+		if (m_instrToggle)
+		{
+			m_instrToggle->SetClass("installed", std::any_of(m_rows.begin(), m_rows.end(),
+				[](const FormatRow& _row) { return _row.installed; }));
+		}
+
 		if (m_fxToggle)
 		{
 			m_fxToggle->SetClass("installed", std::any_of(m_rows.begin(), m_rows.end(),
@@ -415,9 +485,12 @@ namespace pluginManager
 		const auto& row = m_rows[_index];
 		const auto column = actionFor(row);
 
+		if (!column)
+			return;
+
 		// Only what the row's button is about - see fetchesPart.
-		if (fetchesPart(m_pluginManager->installAction(m_product.product, row.format, row.installed,
-			row.installedVersion, row.newest), column))
+		if (instrIncluded(row) && fetchesPart(m_pluginManager->installAction(m_product.product, row.format,
+			row.installed, row.installedVersion, row.newest), *column))
 		{
 			m_pending.push_back({_index, false});
 		}
@@ -425,7 +498,7 @@ namespace pluginManager
 		// After the plugin rather than beside it: both go into the same folder, and one archive
 		// unpacking over the other is how a half-written build ends up there.
 		if (fxIncluded(row) && fetchesPart(m_pluginManager->installAction(m_fxProduct, row.format,
-			row.fxInstalled, row.fxInstalledVersion, row.newest), column))
+			row.fxInstalled, row.fxInstalledVersion, row.newest), *column))
 		{
 			m_pending.push_back({_index, true});
 		}
@@ -488,24 +561,32 @@ namespace pluginManager
 			});
 	}
 
+	void DetailPage::onLaunch(const size_t _index)
+	{
+		const auto& product = m_rows[_index].launchProduct;
+
+		if (!product.empty())
+			setStatus(m_pluginManager->startProgram(product) ? product + " started" : "Could not start " + product);
+	}
+
 	void DetailPage::onRemove(const size_t _index)
 	{
 		auto& row = m_rows[_index];
 
-		const auto alsoFx = wantsFx() && row.fxInstalled;
+		const auto fx = wantsFx() && row.fxInstalled;
+		const auto instr = wantsInstr() && row.installed;
 
-		if (!row.installed && !alsoFx)
+		if (!instr && !fx)
 			return;
 
-		// Both, while the chip is ticked: leaving the effect build behind after taking the plugin
-		// away is how a folder ends up holding something nobody asked to keep. In one call, so a
-		// system folder asks for administrator rights once for the two (EMU-221).
+		// Each part whose chip is ticked, as in the list. In one call, so a system folder asks for
+		// administrator rights once for the two (EMU-221).
 		std::vector<std::pair<std::string, std::string>> items;
 
-		if (alsoFx)
+		if (fx)
 			items.emplace_back(m_fxProduct, row.format);
 
-		if (row.installed)
+		if (instr)
 			items.emplace_back(m_product.product, row.format);
 
 		std::string failure;
@@ -572,6 +653,15 @@ namespace pluginManager
 
 		if (m_backupButton)
 			m_backupButton->SetClass("disabled", m_busy || size == 0);
+
+		// Nothing to open until the plugin has started once and made it.
+		if (m_openDataButton)
+		{
+			const auto exists = juce::File(juce::String(PlatformUtils::dataFolder(m_productId))).isDirectory();
+			m_openDataButton->SetClass("disabled", !exists);
+			m_openDataButton->SetAttribute("title", exists ? PlatformUtils::dataFolder(m_productId)
+				: std::string("Not there yet: the plugin makes it the first time it starts"));
+		}
 
 		const auto backups = Backup::list(m_productId);
 
@@ -721,6 +811,14 @@ namespace pluginManager
 		juce::File(juce::String(_file)).revealToUser();
 	}
 
+	void DetailPage::onOpenDataFolder() const
+	{
+		const juce::File folder(juce::String(PlatformUtils::dataFolder(m_productId)));
+
+		if (folder.isDirectory())
+			folder.startAsProcess();
+	}
+
 	void DetailPage::onDeleteBackup(const std::string& _file)
 	{
 		if (m_busy)
@@ -747,7 +845,7 @@ namespace pluginManager
 
 		for (const auto& row : m_rows)
 		{
-			if (row.installed)
+			if (wantsInstr() && row.installed)
 				installed.push_back(row.format);
 
 			if (wantsFx() && row.fxInstalled)
@@ -822,6 +920,8 @@ namespace pluginManager
 
 		// Set either way. The page is reused for every product, so one without a picture of its own
 		// would otherwise keep showing the picture of the last one that had.
+		// Hidden rather than replaced by a stand-in: a product without one shows an empty square.
 		m_thumbnailImage->SetAttribute("src", hasImage ? m_thumbnailFilename : std::string("placeholder.png"));
+		m_thumbnailImage->SetClass("none", !hasImage);
 	}
 }

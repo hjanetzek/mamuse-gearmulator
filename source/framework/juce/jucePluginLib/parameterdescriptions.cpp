@@ -339,7 +339,18 @@ namespace pluginLib
 			}
 			else
 			{
-				const auto valueList = std::string(toTextVar.toString().toUTF8());
+				auto valueList = std::string(toTextVar.toString().toUTF8());
+
+				if(valueList.empty())
+				{
+					// Auto-generate a numeric valuelist for the parameter range
+					valueList = "unsigned" + std::to_string(minValue) + "to" + std::to_string(maxValue);
+
+					if(m_valueLists.find(valueList) == m_valueLists.end())
+					{
+						m_valueLists.emplace(valueList, synthesizeValueList(minValue, maxValue, "%d", 1.0, 0.0));
+					}
+				}
 
 				const auto it = m_valueLists.find(valueList);
 				if (it == m_valueLists.end())
@@ -348,7 +359,7 @@ namespace pluginLib
 					continue;
 				}
 
-				if ((maxValue - minValue + 1) > static_cast<int>(it->second.texts.size()))
+				if (!it->second.synthesized.count && (maxValue - minValue + 1) > static_cast<int>(it->second.texts.size()))
 				{
 					errors << name << ": value list " << valueList << " contains only " << it->second.texts.size() << " entries but parameter range is " << minValue << "-" << maxValue << std::endl;
 				}
@@ -369,6 +380,9 @@ namespace pluginLib
 			d.step = readPropertyIntWithDefault("step", 0);
 			d.softKnobTargetSelect = readProperty("softknobTargetSelect", false).toString().toStdString();
 			d.softKnobTargetList = readProperty("softknobTargetList", false).toString().toStdString();
+			d.softKnobGlobalSelect = readProperty("softknobGlobalSelect", false).toString().toStdString();
+			d.softKnobMode = readProperty("softknobMode", false).toString().toStdString();
+			d.isMeta = static_cast<bool>(readProperty("isMeta", false));
 
 			d.toText = toTextName;
 
@@ -492,6 +506,19 @@ namespace pluginLib
 				errors << desc.name << ": soft knob target list " << desc.softKnobTargetList << " has " << sourceParamNames.size() << " entries but target select parameter " << targetParam.name << " has a range of " << (targetParam.range.getLength()+1) << '\n';
 				continue;
 			}
+
+			if(!desc.softKnobGlobalSelect.empty())
+			{
+				const auto itGlobal = m_nameToIndex.find(desc.softKnobGlobalSelect);
+
+				if(itGlobal == m_nameToIndex.end())
+					errors << desc.name << ": soft knob global target parameter " << desc.softKnobGlobalSelect << " not found" << '\n';
+				else if(m_descriptions[itGlobal->second].range != targetParam.range)
+					errors << desc.name << ": soft knob global target parameter " << desc.softKnobGlobalSelect << " has a different range than " << targetParam.name << '\n';
+			}
+
+			if(!desc.softKnobMode.empty() && m_nameToIndex.find(desc.softKnobMode) == m_nameToIndex.end())
+				errors << desc.name << ": soft knob mode parameter " << desc.softKnobMode << " not found" << '\n';
 
 			for (const auto& paramName : sourceParamNames)
 			{
@@ -691,12 +718,12 @@ namespace pluginLib
 				if(hasMask)
 				{
 					const int mask = strtol(entry["mask"].toString().toStdString().c_str(), nullptr, 16);
-					if(mask < 0 || mask > 0xff)
+					if(mask < 0 || mask > 0xffff)
 					{
-						_errors << "mask needs to be between 00 and ff but got " << std::hex << mask << std::endl;
+						_errors << "mask needs to be between 00 and ffff but got " << std::hex << mask << std::endl;
 						return;
 					}
-					byte.paramMask = static_cast<uint8_t>(mask);
+					byte.paramMask = static_cast<uint16_t>(mask);
 				}
 
 				if(hasRightShift)
@@ -750,6 +777,7 @@ namespace pluginLib
 				byte.checksumFirstIndex = first;
 				byte.checksumLastIndex = last;
 				byte.checksumInitValue = static_cast<uint8_t>(init);
+				byte.checksumNegate = static_cast<bool>(entry["negate"]);
 			}
 			else if(type == "bank")				byte.type = MidiDataType::Bank;
 			else if(type == "program")			byte.type = MidiDataType::Program;

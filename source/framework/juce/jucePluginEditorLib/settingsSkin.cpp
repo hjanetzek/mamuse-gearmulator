@@ -27,11 +27,16 @@ namespace jucePluginEditorLib
 	}
 	void SettingsSkin::createUi(Rml::Element* _root)
 	{
-		createToggleButton(_root, "btDisableTooltips", "disableTooltips", [this](bool _disable)
+		if (m_processor.getEditorState()->getEditor()->supportsParameterTooltips())
 		{
-			if (auto* fp = m_processor.getEditorState()->getEditor()->getFocusedParameter())
-				fp->setTooltipEnabled(!_disable);
-		});
+			createToggleButton(_root, "btDisableTooltips", "disableTooltips", [this](bool _disable)
+			{
+				if (auto* fp = m_processor.getEditorState()->getEditor()->getFocusedParameter())
+					fp->setTooltipEnabled(!_disable);
+			});
+		}
+		else if (auto* toggle = juceRmlUi::helper::findChild(_root, "btDisableTooltips", false))
+			juceRmlUi::helper::setVisible(toggle, false);
 
 		createToggleButton(_root, "btReloadViaF5", "reloadSkinViaF5", [this](bool){});
 
@@ -194,6 +199,70 @@ namespace jucePluginEditorLib
 			juceRmlUi::EventListener::AddClick(btExport, [this, skin]
 			{
 				exportSkin(skin);
+			});
+		}
+
+		createThemeUi(_root);
+	}
+
+	void SettingsSkin::createThemeUi(Rml::Element* _root) const
+	{
+		auto* themeSection = juceRmlUi::helper::findChild(_root, "themeSection", false);
+
+		if (!themeSection)
+			return;
+
+		auto* editorState = m_processor.getEditorState();
+
+		// a skin that declares no "@media (theme: ...)" blocks does not offer color schemes, hide the section
+		const auto themes = editorState->getAvailableThemes();
+
+		juceRmlUi::helper::setVisible(themeSection, !themes.empty());
+
+		if (themes.empty())
+			return;
+
+		auto* firstEntry = juceRmlUi::helper::findChild(themeSection, "themeEntry");
+
+		// the first entry is the default state in which no theme is active at all
+		std::vector<std::string> names{std::string()};
+		names.insert(names.end(), themes.begin(), themes.end());
+
+		std::vector<std::pair<std::string, Rml::Element*>> entries;
+
+		for (const auto& theme : names)
+		{
+			auto* entry = entries.empty() ? firstEntry : firstEntry->GetParentNode()->AppendChild(firstEntry->Clone());
+
+			auto* label = juceRmlUi::helper::findChild(entry, "lbName");
+			label->SetInnerRML(Rml::StringUtilities::EncodeRml(theme.empty() ? "Default" : theme));
+
+			entries.emplace_back(theme, entry);
+		}
+
+		// switching a theme applies immediately, only the selection marker needs to follow
+		auto refresh = [editorState, entries]
+		{
+			for (const auto& [theme, entry] : entries)
+			{
+				const auto isCurrent = theme == editorState->getCurrentTheme();
+				entry->SetPseudoClass("current", isCurrent);
+				juceRmlUi::helper::setVisible(juceRmlUi::helper::findChild(entry, "btActivate"), !isCurrent);
+			}
+		};
+
+		refresh();
+
+		for (const auto& entry : entries)
+		{
+			// copy into locals first, a structured binding must not be captured by a lambda in C++17
+			const auto theme = entry.first;
+			auto* element = entry.second;
+
+			juceRmlUi::EventListener::AddClick(juceRmlUi::helper::findChild(element, "btActivate"), [editorState, theme, refresh]
+			{
+				editorState->setCurrentTheme(theme);
+				refresh();
 			});
 		}
 	}

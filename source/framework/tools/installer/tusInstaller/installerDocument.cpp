@@ -6,10 +6,13 @@
 #include <set>
 
 #include "changelogPage.h"
+#include "readmePage.h"
 #include "detailPage.h"
 #include "installerDataProvider.h"
+#include "offlinePage.h"
 #include "pluginEntryController.h"
 #include "preferencesPage.h"
+#include "tickChip.h"
 
 #include "pluginManagerLib/config.h"
 #include "pluginManagerLib/httpClient.h"
@@ -66,6 +69,9 @@ namespace pluginManager
 		juceRmlUi::RmlComponentConfig config;
 		config.includeDefaultTemplates = false;
 
+		// A README is text somebody else wrote, with arrows, dashes and names Roboto has no glyph for.
+		config.systemFallbackFonts = true;
+
 		m_rmlComponent = std::make_unique<juceRmlUi::RmlComponent>(*m_rmlInterfaces, m_dataProvider, "installer.rml", 1.0f,
 			nullptr, [](juceRmlUi::RmlComponent&, Rml::Context&) {}, config);
 	}
@@ -119,11 +125,37 @@ namespace pluginManager
 
 		m_login = std::make_unique<LoginDialog>(_doc);
 		m_detail = std::make_unique<DetailPage>(_doc, m_dataProvider, *m_rmlComponent);
+
+		// And a click on them goes back to the row, which remembers it like a click in the list.
+		m_detail->setOnPartsChanged([this](const bool _fx, const bool _instr)
+		{
+			auto* entry = findEntry(m_detail->getProductId());
+
+			if (!entry)
+				return;
+
+			// The one being ticked first: a row refuses to have neither.
+			if (_fx)
+			{
+				entry->setFxSelected(true);
+				entry->setInstrSelected(_instr);
+			}
+			else
+			{
+				entry->setInstrSelected(true);
+				entry->setFxSelected(false);
+			}
+		});
 		m_changelog = std::make_unique<ChangelogPage>(_doc, *m_rmlComponent);
+		m_readme = std::make_unique<ReadmePage>(_doc, *m_rmlComponent);
 		m_tooltips = std::make_unique<juceRmlUi::Tooltips>(*m_rmlComponent, _doc);
 		m_pluginList = _doc.GetElementById("plugin-list");
 		m_formatToggles = _doc.GetElementById("format-toggles");
 		m_selectAll = _doc.GetElementById("select-all");
+
+		// No rows yet to tick.
+		if (m_selectAll)
+			m_selectAll->SetClass("disabled", true);
 
 		// Right-click, which RmlUi has no event of its own for.
 		if (m_pluginList)
@@ -189,9 +221,20 @@ namespace pluginManager
 			});
 		}
 
-		// Back to the product it was opened from, which is where it was asked for.
-		if (auto* back = m_changelog->getBackButton())
+		if (auto* readme = _doc.GetElementById("detail-readme"))
 		{
+			juceRmlUi::EventListener::Add(readme, Rml::EventId::Click, [this](Rml::Event&)
+			{
+				post([this] { showReadme(); });
+			});
+		}
+
+		// Back to the product it was opened from, which is where it was asked for.
+		for (auto* back : {m_changelog->getBackButton(), m_readme->getBackButton()})
+		{
+			if (!back)
+				continue;
+
 			juceRmlUi::EventListener::Add(back, Rml::EventId::Click, [this](Rml::Event&)
 			{
 				post([this] { showPage(Page::Detail); });
@@ -223,7 +266,17 @@ namespace pluginManager
 			});
 		}
 
-		if (auto* preferences = _doc.GetElementById("preferences-button"))
+		// Both open a page the first catalog builds, so they start out looking as dead as they are.
+		m_preferencesButton = _doc.GetElementById("preferences-button");
+		m_offlineButton = _doc.GetElementById("offline-button");
+
+		for (auto* button : {m_preferencesButton, m_offlineButton})
+		{
+			if (button)
+				button->SetClass("disabled", true);
+		}
+
+		if (auto* preferences = m_preferencesButton)
 		{
 			juceRmlUi::EventListener::Add(preferences, Rml::EventId::Click, [this](Rml::Event&)
 			{
@@ -235,6 +288,14 @@ namespace pluginManager
 					else
 						showPage(Page::Preferences);
 				});
+			});
+		}
+
+		if (auto* offline = m_offlineButton)
+		{
+			juceRmlUi::EventListener::Add(offline, Rml::EventId::Click, [this](Rml::Event&)
+			{
+				post([this] { showPage(m_page == Page::Offline ? Page::List : Page::Offline); });
 			});
 		}
 
@@ -334,7 +395,11 @@ namespace pluginManager
 			// anywhere - and asking the rows is what carries it through a rebuild, since the rows are
 			// built before this runs and carry what they were given back.
 			chip->SetClassNames(isFormatSelectedAnywhere(format) ? "format-label checked" : "format-label");
-			chip->SetInnerRML(format);
+
+			// The box says whether it is ticked, as on the chips in the rows (BUG-10562). The format is
+			// kept on the chip as well, since its text is no longer only the name.
+			chip->SetAttribute("format", format);
+			chip->SetInnerRML(tickChipRml(format));
 
 			juceRmlUi::EventListener::Add(chip, Rml::EventId::Click, [this, chip, format](Rml::Event&)
 			{
@@ -374,6 +439,7 @@ namespace pluginManager
 			auto& selection = m_selection[id];
 
 			selection.fx = e->getIntAttribute("fx", 0) != 0;
+			selection.instr = e->getIntAttribute("instr", 1) != 0;
 
 			for (const auto& format : juce::StringArray::fromTokens(
 				e->getStringAttribute("selected"), ",", {}))
@@ -392,7 +458,7 @@ namespace pluginManager
 		{
 			// Nothing ticked and no effect build asked for is what a row looks like untouched. Writing
 			// those out would put every product on the server into the file to say nothing.
-			if (selection.selectedFormats.empty() && !selection.fx)
+			if (selection.selectedFormats.empty() && !selection.fx && selection.instr)
 				continue;
 
 			auto* e = xml.createNewChildElement("product");
@@ -400,6 +466,9 @@ namespace pluginManager
 
 			if (selection.fx)
 				e->setAttribute("fx", 1);
+
+			if (!selection.instr)
+				e->setAttribute("instr", 0);
 
 			juce::StringArray formats;
 
@@ -416,20 +485,44 @@ namespace pluginManager
 		xml.writeTo(file);
 	}
 
+	// Written as soon as it changes rather than on the way out: an update starts the new copy of this
+	// program before this one has quit, and the new one reads the file straight away. Written only on
+	// the way out, every tick since the last refresh was lost to it - formats unticked at the top came
+	// back ticked, and "Install selected" put builds nobody had asked for on the machine.
+	//
+	// Only when something did change, since a row also reports every change of what is installed.
 	void InstallerDocument::rememberSelection()
 	{
+		bool changed = false;
+
 		for (const auto& entry : m_entries)
 		{
 			const auto selected = entry->getSelectedFormats();
 
-			auto& selection = m_selection[entry->getProductId()];
+			Selection now;
+			now.selectedFormats.insert(selected.begin(), selected.end());
+			now.fx = entry->isFxSelected();
+			now.instr = entry->isInstrSelected();
 
-			selection.selectedFormats.clear();
-			selection.selectedFormats.insert(selected.begin(), selected.end());
-			selection.fx = entry->isFxSelected();
+			auto& known = m_selection[entry->getProductId()];
+
+			if (known.selectedFormats == now.selectedFormats && known.fx == now.fx && known.instr == now.instr)
+				continue;
+
+			known = std::move(now);
+			changed = true;
 		}
 
-		saveSelection();
+		if (changed)
+			saveSelection();
+	}
+
+	PluginEntryController* InstallerDocument::findEntry(const std::string& _productId) const
+	{
+		const auto it = std::find_if(m_entries.begin(), m_entries.end(),
+			[&](const auto& _entry) { return _entry->getProductId() == _productId; });
+
+		return it == m_entries.end() ? nullptr : it->get();
 	}
 
 	void InstallerDocument::applySelection(PluginEntryController& _entry) const
@@ -442,7 +535,9 @@ namespace pluginManager
 		for (const auto& format : it->second.selectedFormats)
 			_entry.setFormatSelected(format, true);
 
+		// The effect build first: the instrument cannot be unticked while it is not ticked.
 		_entry.setFxSelected(it->second.fx);
+		_entry.setInstrSelected(it->second.instr);
 	}
 
 	// Empty rather than vacuously true when there is nothing on offer: a list with no rows must not
@@ -463,8 +558,11 @@ namespace pluginManager
 
 	void InstallerDocument::updateSelectAll() const
 	{
-		if (m_selectAll)
-			m_selectAll->SetInnerRML(everythingSelected() ? "Deselect all" : "Select all");
+		if (!m_selectAll)
+			return;
+
+		m_selectAll->SetInnerRML(everythingSelected() ? "Deselect all" : "Select all");
+		m_selectAll->SetClass("disabled", m_entries.empty());
 	}
 
 	void InstallerDocument::refreshInstalled()
@@ -488,7 +586,7 @@ namespace pluginManager
 			if (!chip->IsClassSet("format-label"))
 				continue;
 
-			chip->SetClass("checked", isFormatSelectedAnywhere(chip->GetInnerRML()));
+			chip->SetClass("checked", isFormatSelectedAnywhere(chip->GetAttribute<Rml::String>("format", "")));
 		}
 	}
 
@@ -547,7 +645,7 @@ namespace pluginManager
 		};
 
 		label(m_installSelected, "Install selected", toInstall);
-		label(m_upgradeAll, "Upgrade all", toUpgrade);
+		label(m_upgradeAll, "Update all", toUpgrade);
 	}
 
 	void InstallerDocument::startBulk(const PluginEntryController::Bulk _what)
@@ -606,6 +704,8 @@ namespace pluginManager
 
 			withDocument([&](Rml::ElementDocument&) { updateBulkButtons(); });
 
+			rebuildIfWaiting();
+
 			// What was upgraded goes back to its category, out of "Updates available" (EMU-250). Once
 			// the run is over rather than row by row, so nothing moves while it is being watched - and
 			// posted, since the rebuild takes away the rows whose callbacks got this far.
@@ -663,6 +763,31 @@ namespace pluginManager
 		}
 	}
 
+	void InstallerDocument::createOfflinePage(Rml::ElementDocument& _doc, PluginManager& _pluginManager)
+	{
+		if (m_offline)
+			return;
+
+		m_offline = std::make_unique<OfflinePage>(_doc, _pluginManager, *m_rmlComponent);
+		m_offline->setOnSource([this](const std::string& _folder) { setSource(_folder); });
+
+		if (auto* back = m_offline->getBackButton())
+			juceRmlUi::EventListener::Add(back, Rml::EventId::Click, [this](Rml::Event&) { post([this] { showPage(Page::List); }); });
+	}
+
+	void InstallerDocument::setSource(const std::string& _folder)
+	{
+		if (!m_pluginManager)
+			return;
+
+		m_pluginManager->setLocalFolder(_folder);
+
+		showPage(Page::List);
+
+		if (m_onRefresh)
+			m_onRefresh();
+	}
+
 	void InstallerDocument::closePreferences()
 	{
 		if (!m_preferences)
@@ -698,12 +823,46 @@ namespace pluginManager
 			if (m_changelog && m_changelog->getPage())
 				m_changelog->getPage()->SetClass("open", _page == Page::Changelog);
 
+			if (m_readme && m_readme->getPage())
+				m_readme->getPage()->SetClass("open", _page == Page::Readme);
+
 			if (m_preferences && m_preferences->getPage())
 			{
 				if (_page == Page::Preferences)
 					m_preferences->refresh();
 
 				m_preferences->getPage()->SetClass("open", _page == Page::Preferences);
+			}
+
+			if (m_offline && m_offline->getPage())
+			{
+				// What the list has ticked is what the page starts with, the first time it is opened.
+				if (_page == Page::Offline && m_pluginManager)
+				{
+					OfflinePage::Ticked ticked;
+
+					for (const auto& entry : m_entries)
+					{
+						const auto formats = entry->getSelectedFormats();
+
+						if (formats.empty())
+							continue;
+
+						ticked.formats.insert(formats.begin(), formats.end());
+
+						if (entry->isInstrSelected())
+							ticked.products.insert(entry->getProductId());
+
+						const auto fx = m_pluginManager->getCatalog().fxProductOf(entry->getProductId());
+
+						if (entry->isFxSelected() && !fx.empty())
+							ticked.products.insert(fx);
+					}
+
+					m_offline->refresh(ticked);
+				}
+
+				m_offline->getPage()->SetClass("open", _page == Page::Offline);
 			}
 		});
 	}
@@ -713,10 +872,20 @@ namespace pluginManager
 		if (!m_pluginManager)
 			return;
 
+		// The chips on the page are the ones of the row in the list, so they open the way the row has them.
+		bool fx = false;
+		bool instr = true;
+
+		if (const auto* entry = findEntry(_product.product))
+		{
+			fx = entry->isFxSelected();
+			instr = entry->isInstrSelected();
+		}
+
 		withDocument([&](Rml::ElementDocument&)
 		{
 			if (m_detail)
-				m_detail->show(_product, *m_pluginManager);
+				m_detail->show(_product, *m_pluginManager, fx, instr);
 		});
 
 		showPage(Page::Detail);
@@ -740,9 +909,56 @@ namespace pluginManager
 		showPage(Page::Changelog);
 	}
 
+	void InstallerDocument::showReadme()
+	{
+		if (!m_pluginManager || !m_detail || !m_readme)
+			return;
+
+		const auto* product = m_pluginManager->getCatalog().findProduct(m_detail->getProductId());
+
+		if (!product)
+			return;
+
+		withDocument([&](Rml::ElementDocument&)
+		{
+			m_readme->show(*product, *m_pluginManager);
+		});
+
+		showPage(Page::Readme);
+	}
+
+	bool InstallerDocument::isInstalling() const
+	{
+		return !m_bulkQueue.empty() || std::any_of(m_entries.begin(), m_entries.end(),
+			[](const auto& _entry) { return _entry->isInstalling(); });
+	}
+
+	// Posted, since a rebuild takes away the row whose answer got this far.
+	void InstallerDocument::rebuildIfWaiting()
+	{
+		if (!m_rebuildWaiting || isInstalling())
+			return;
+
+		post([this]
+		{
+			if (m_rebuildWaiting && m_pluginManager)
+				rebuild(*m_pluginManager);
+		});
+	}
+
 	void InstallerDocument::rebuild(PluginManager& _pluginManager)
 	{
 		m_pluginManager = &_pluginManager;
+
+		// The rows are what the installs report to, and what is unpacked is only copied into place at
+		// the end of the run they are part of (BUG-10648).
+		m_rebuildWaiting = isInstalling();
+
+		if (m_rebuildWaiting)
+		{
+			setStatus("The list is updated once the installs are through");
+			return;
+		}
 
 		const auto& catalog = _pluginManager.getCatalog();
 
@@ -803,7 +1019,7 @@ namespace pluginManager
 			}
 
 			// What has an update comes first, under a heading of its own (EMU-250): with the products
-			// that have one spread over the whole list, "Upgrade all" worked through rows that were
+			// that have one spread over the whole list, "Update all" worked through rows that were
 			// mostly out of sight. A product goes back to its category once the list is built again,
 			// which a run of upgrades does when it ends.
 			std::set<const Product*> updatable;
@@ -862,7 +1078,7 @@ namespace pluginManager
 			{
 				_heading->SetClass("collapsed", _folded);
 
-				for (auto* e = _heading->GetNextSibling(); e && !e->IsClassSet("plugin-category"); e = e->GetNextSibling())
+				for (auto* e = _heading->GetNextSibling(); e && !e->IsClassSet("plugin-category") && !e->IsClassSet("scroll-end"); e = e->GetNextSibling())
 					e->SetClass("folded", _folded);
 			};
 
@@ -906,6 +1122,9 @@ namespace pluginManager
 				++shown;
 			}
 
+			// Room under the last row, see .scroll-end. Taken away with the rows on the next rebuild.
+			container->AppendChild(_doc.CreateElement("div"))->SetClassNames("scroll-end");
+
 			// Once the rows are there to hide.
 			for (auto* heading : headings)
 				fold(heading, _pluginManager.getInstallPaths().isCollapsed(heading->GetAttribute<Rml::String>("category", "")));
@@ -916,6 +1135,13 @@ namespace pluginManager
 			updateBulkButtons();
 
 			createPreferencesPage(_doc, _pluginManager);
+			createOfflinePage(_doc, _pluginManager);
+
+			if (m_preferencesButton)
+				m_preferencesButton->SetClass("disabled", !m_preferences);
+
+			if (m_offlineButton)
+				m_offlineButton->SetClass("disabled", !m_offline);
 		});
 
 		// A refresh can take the product being shown away with it - a team logout hides everything
@@ -963,7 +1189,7 @@ namespace pluginManager
 			}
 			else
 			{
-				m_selfUpdate->SetInnerRML("Update Plugin Manager to " + asset->version);
+				m_selfUpdate->SetInnerRML("Update Plugin Manager to " + Rml::StringUtilities::EncodeRml(asset->version));
 				m_selfUpdate->SetAttribute("title", "Plugin Manager " + asset->version + " is available, this is " +
 					std::string(g_appVersion));
 			}
@@ -983,11 +1209,20 @@ namespace pluginManager
 		if (!asset)
 			return;
 
+		// Said out loud as well: in the status line a long message is cut off, and a click that only
+		// changed that line looked like one that did nothing.
+		const auto fail = [this](const std::string& _error)
+		{
+			setStatus(_error);
+			juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+				"Could not update the Plugin Manager", juce::String(_error));
+		};
+
 		std::string error;
 
 		if (!SelfUpdate::canUpdateInPlace(error) || !SelfUpdate::makeRoom(error))
 		{
-			setStatus(error);
+			fail(error);
 			return;
 		}
 
@@ -997,12 +1232,12 @@ namespace pluginManager
 		// called "TUS Plugin Manager", so nothing could find it by the usual rule.
 		m_selfUpdater.installAsync(*asset, m_pluginManager->credentialsFor(*asset),
 			SelfUpdate::appFolder(), nullptr,
-			[this](const bool _success, const std::string& _message)
+			[this, fail](const bool _success, const std::string& _message)
 			{
 				if (!_success)
 				{
 					SelfUpdate::restore();
-					setStatus(_message);
+					fail(_message);
 					return;
 				}
 
@@ -1022,7 +1257,7 @@ namespace pluginManager
 
 				if (!SelfUpdate::restart(app ? app->getCommandLineParameters().toStdString() : std::string(), error))
 				{
-					setStatus(error);
+					fail(error);
 					return;
 				}
 
@@ -1075,7 +1310,12 @@ namespace pluginManager
 		// mistaken for the user doing it.
 		applySelection(*controller);
 
-		controller->setOnChanged([this] { updateBulkButtons(); });
+		controller->setOnChanged([this]
+		{
+			rememberSelection();
+			updateBulkButtons();
+			rebuildIfWaiting();
+		});
 
 		m_entries.push_back(std::move(controller));
 	}
@@ -1168,7 +1408,11 @@ namespace pluginManager
 			return m_problem.empty() ? "No builds available for this platform" : m_problem;
 		}
 
-		const auto count = std::to_string(_shown) + (_shown == 1 ? " plugin" : " plugins") + hidden;
+		// Said first, so that a list that is short because the folder is says why (BUG-10543).
+		const auto from = m_pluginManager && !m_pluginManager->getLocalFolder().empty()
+			? "From " + m_pluginManager->getLocalFolder() + ": " : std::string();
+
+		const auto count = from + std::to_string(_shown) + (_shown == 1 ? " plugin" : " plugins") + hidden;
 
 		return m_problem.empty() ? count : count + ". " + m_problem;
 	}
@@ -1197,8 +1441,9 @@ namespace pluginManager
 
 	void InstallerDocument::setStatusInternal(Rml::ElementDocument& _doc, const std::string& _text)
 	{
+		// text, not RML: an error names files and logins
 		if (auto* statusText = _doc.GetElementById("status-text"))
-			statusText->SetInnerRML(_text);
+			statusText->SetInnerRML(Rml::StringUtilities::EncodeRml(_text));
 	}
 
 	// Whether there is a team login at all hides the whole section rather than the button in it,

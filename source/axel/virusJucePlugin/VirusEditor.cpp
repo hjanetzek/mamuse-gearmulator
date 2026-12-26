@@ -17,6 +17,7 @@
 #include "jucePluginEditorLib/pluginDataModel.h"
 #include "jucePluginEditorLib/settingsDeviceSpecific.h"
 
+#include "juceRmlPlugin/rmlParameterBinding.h"
 #include "juceRmlPlugin/skinConverter/skinConverterOptions.h"
 
 #include "juceRmlUi/rmlElemButton.h"
@@ -28,6 +29,7 @@
 #include "juceUiLib/messageBox.h"
 
 #include "RmlUi/Core/ElementDocument.h"
+#include "RmlUi/Core/StringUtilities.h"
 
 namespace genericVirusUI
 {
@@ -112,7 +114,8 @@ namespace genericVirusUI
 
 			const bool editMulti = getController().isMultiMode() && m_showMultiName;
 
-			new juceRmlUi::InplaceEditor(m_presetName, Rml::StringUtilities::StripWhitespace(m_presetName->GetInnerRML()), [this, editMulti](const std::string& _text)
+			// the name itself, not the element's RML: that has "&amp;" for the "&" of "Flam&Co HS"
+			new juceRmlUi::InplaceEditor(m_presetName, Rml::StringUtilities::StripWhitespace(getShownPresetName()), [this, editMulti](const std::string& _text)
 			{
 				auto text = Rml::StringUtilities::StripWhitespace(_text);
 				if (text.empty())
@@ -163,6 +166,7 @@ namespace genericVirusUI
 		m_romChangedListener = [this](auto)
 		{
 			updateDeviceModel();
+			updateSoftKnobDestinations();
 			getPluginDataModel()->set("deviceModel", virusLib::getModelName(m_processor.getModel()));
 			m_parts->onPlayModeChanged();
 		};
@@ -244,7 +248,12 @@ namespace genericVirusUI
 		m_parts->onProgramChange();
 		updatePresetName();
 		updatePlayModeButtons();
-		if(getPatchManager())
+
+		// what the patch manager loaded is selected there already. The device answers a Multi or an Arrangement with
+		// the single of each part, and a quick series of patches with patches that are no longer selected, which the
+		// patch manager would look up and select in their own banks
+		const auto source = getController().getCurrentPartPresetSource(static_cast<uint8_t>(_part));
+		if(getPatchManager() && source != virus::Controller::PresetSource::Browser)
 			getPatchManager()->onProgramChanged(_part);
 	}
 
@@ -271,13 +280,18 @@ namespace genericVirusUI
 		updatePresetName();
 	}
 
-	void VirusEditor::updatePresetName() const
+	std::string VirusEditor::getShownPresetName() const
 	{
 		const auto& c = getController();
-		const auto name = (c.isMultiMode() && m_showMultiName)
+		return (c.isMultiMode() && m_showMultiName)
 			? c.getMultiPresetName()
 			: c.getCurrentPartPresetName(c.getCurrentPart());
-		m_presetName->SetInnerRML(name);
+	}
+
+	void VirusEditor::updatePresetName() const
+	{
+		// a name is text, not RML: ">>INPUT<<" lost what follows the "<"
+		m_presetName->SetInnerRML(Rml::StringUtilities::EncodeRml(getShownPresetName()));
 	}
 
 	void VirusEditor::updatePlayModeButtons() const
@@ -328,6 +342,26 @@ namespace genericVirusUI
 		}
 
 		m_deviceModel->SetInnerRML(m);
+	}
+
+	void VirusEditor::updateSoftKnobDestinations() const
+	{
+		// the menus list what the model has, see virus::Controller::isValueAvailable
+		if(virusLib::isTIFamily(m_processor.getModel()))
+			return;
+
+		const juceRmlUi::RmlInterfaces::ScopedAccess access(*getRmlComponent());
+
+		auto* binding = getRmlParameterBinding();
+
+		for (const auto* name : virus::g_paramSoftKnobDestinations)
+		{
+			std::vector<Rml::Element*> elements;
+			binding->getElementsForParameter(elements, name, getController().getCurrentPart(), false);
+
+			for (auto* element : elements)
+				binding->bind(*element, name);
+		}
 	}
 
 	void VirusEditor::savePreset(const Rml::Event& _event)

@@ -33,7 +33,19 @@ namespace juceRmlUi
 		{
 			MetalViewClass() : ObjCClass("TUSMetalView_")
 			{
+				addIvar<MetalContext*>("owner");
 				addMethod(@selector(hitTest:), [](id, SEL, NSPoint) -> NSView* { return nil; });
+				// setFrame: ends up here as well. JUCE sets the frame after the component's resized(), so
+				// this is the first point at which the view has its new size.
+				addMethod(@selector(setFrameSize:), [](id _self, SEL _sel, NSSize _size)
+				{
+					const NSSize previous = static_cast<NSView*>(_self).frame.size;
+					sendSuperclassMessage<void>(_self, _sel, _size);
+					if (NSEqualSizes(previous, _size))
+						return;
+					if (auto* owner = juce::getIvar<MetalContext*>(_self, "owner"))
+						owner->viewResized();
+				});
 				registerClass();
 			}
 		};
@@ -192,6 +204,7 @@ namespace juceRmlUi
 				// the frame back to update(), and it already drops a frame it cannot draw. Skipping
 				// it left m_renderDone false with nothing to clear it, and the editor never updated
 				// again - a plain host-driven resize does not re-arm it.
+				std::lock_guard frameLock(m_frameMutex);
 				if (m_listener)
 					m_listener->renderMetal(*this);
 			}
@@ -224,12 +237,15 @@ namespace juceRmlUi
 		layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
 		layer.framebufferOnly = NO; // We need to read back for screenshots
 		layer.opaque = YES;
+		// Shown until the first frame is presented. Without it the host's background shows through, red in Bitwig
+		layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
 
 		// Create an NSView backed by the Metal layer.
 		static MetalViewClass metalViewClass;
 		NSView* metalView = [metalViewClass.createInstance() initWithFrame:NSMakeRect(0, 0, 100, 100)];
 		metalView.wantsLayer = YES;
 		metalView.layer = layer;
+		object_setInstanceVariable(metalView, "owner", this);
 
 		// Use JUCE's NSViewComponent::attachViewToComponent to embed the view.
 		// This handles plugin host view hierarchies correctly (AU, VST3, etc.),
@@ -247,8 +263,52 @@ namespace juceRmlUi
 		updateDrawableSize();
 	}
 
+	void MetalContext::showCanvasImage(const juce::Image& _image, const juce::Rectangle<int>& _bounds)
+	{
+		jassert([NSThread isMainThread]);
+		auto* parent = MTL_LAYER;
+		if (!parent) return;
+
+		const juce::Image::BitmapData pixels(_image, juce::Image::BitmapData::readOnly);
+		NSData* bytes = [NSData dataWithBytes:pixels.data length:pixels.lineStride * pixels.height];
+		auto provider = CGDataProviderCreateWithCFData((CFDataRef)bytes);
+		auto colorSpace = CGColorSpaceCreateDeviceRGB();
+		auto image = CGImageCreate(pixels.width, pixels.height, 8, 32, pixels.lineStride, colorSpace,
+			kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, nullptr, false, kCGRenderingIntentDefault);
+		CGDataProviderRelease(provider);
+		CGColorSpaceRelease(colorSpace);
+
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		auto* layer = (CALayer*)m_canvasLayer;
+		if (!layer)
+		{
+			layer = [CALayer layer];
+			[parent addSublayer:layer];
+			m_canvasLayer = layer;
+		}
+		const auto scale = parent.contentsScale;
+		// The backing layer uses the view’s coordinate system. Metal readback starts at the top.
+		const auto y = [(NSView*)m_metalView isFlipped] ? _bounds.getY() : getViewportHeight() - _bounds.getBottom();
+		layer.frame = CGRectMake(_bounds.getX() / scale, y / scale, _bounds.getWidth() / scale, _bounds.getHeight() / scale);
+		layer.contents = (id)image;
+		[CATransaction commit];
+		CGImageRelease(image);
+	}
+
+	void MetalContext::hideCanvasImage()
+	{
+		if (!m_canvasLayer) return;
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		[(CALayer*)m_canvasLayer removeFromSuperlayer];
+		m_canvasLayer = nullptr;
+		[CATransaction commit];
+	}
+
 	void MetalContext::destroyMetalLayer()
 	{
+		hideCanvasImage();
 		if (m_viewAttachment)
 		{
 			auto* attachment = static_cast<juce::ReferenceCountedObject*>(m_viewAttachment);
@@ -257,6 +317,7 @@ namespace juceRmlUi
 		}
 		if (m_metalView)
 		{
+			object_setInstanceVariable((id)m_metalView, "owner", nullptr);
 			[(id)m_metalView release];
 			m_metalView = nullptr;
 		}
@@ -265,6 +326,48 @@ namespace juceRmlUi
 			[(id)m_metalLayer release];
 			m_metalLayer = nullptr;
 		}
+	}
+
+	void MetalContext::viewResized()
+	{
+		if (m_attached && m_contextCreated && m_listener)
+			m_listener->metalViewResized(*this);
+	}
+
+	bool MetalContext::renderSynchronously(const std::function<bool()>& _prepareFrame)
+	{
+		jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+
+		if (!m_metalLayer || !m_listener || !m_contextCreated)
+			return false;
+
+		// The render thread may be drawing a frame, or be blocked in nextDrawable while the window is covered.
+		// Waiting longer than this would stall the resize, the frame then comes from the render thread.
+		std::unique_lock frameLock(m_frameMutex, std::defer_lock);
+		if (!frameLock.try_lock_for(std::chrono::milliseconds(20)))
+			return false;
+
+		if (!_prepareFrame())
+			return false;
+
+		updateDrawableSize();
+
+		// this frame is drawn here, the render thread has nothing to do for it
+		m_repaintRequested = false;
+
+		// With presentsWithTransaction, the drawable is presented by the transaction of the thread that calls
+		// present, here the one in which AppKit resizes the view, instead of on its own a frame or more later.
+		// Only for this frame: the render thread has no transaction to join.
+		CAMetalLayer* layer = MTL_LAYER;
+		layer.presentsWithTransaction = YES;
+
+		@autoreleasepool
+		{
+			m_listener->renderMetal(*this);
+		}
+
+		layer.presentsWithTransaction = NO;
+		return true;
 	}
 
 	void MetalContext::updateDrawableSize()

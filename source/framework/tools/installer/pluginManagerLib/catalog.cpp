@@ -98,10 +98,10 @@ namespace pluginManager
 		});
 	}
 
-	void Catalog::setProducts(std::vector<Product> _products)
+	void Catalog::setProducts(const std::vector<Product>& _products)
 	{
-		m_products = std::move(_products);
-		resolveDataProducts();
+		m_products.clear();
+		addProducts(_products);
 	}
 
 	const Product* Catalog::findProduct(const std::string& _product) const
@@ -162,6 +162,9 @@ namespace pluginManager
 
 			if (!known->year)
 				known->year = p.year;
+
+			if (known->about.empty())
+				known->about = p.about;
 		}
 
 		resolveDataProducts();

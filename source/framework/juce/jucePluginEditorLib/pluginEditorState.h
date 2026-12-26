@@ -72,6 +72,13 @@ namespace jucePluginEditorLib
 		const Skin& getCurrentSkin() const { return m_currentSkin; }
 		const std::vector<Skin>& getIncludedSkins();
 
+		// Color themes. A skin may declare "@media (theme: <name>)" blocks in its RCSS, those names are
+		// enumerated from the loaded document, so a skin without such blocks simply offers none. An empty
+		// theme name is the default state in which no theme is active.
+		std::vector<std::string> getAvailableThemes() const;
+		const std::string& getCurrentTheme() const { return m_currentTheme; }
+		void setCurrentTheme(const std::string& _theme);
+
 		static std::string createSkinDisplayName(std::string _filename);
 
 		virtual void openMenu(const Rml::Event& _event);
@@ -117,18 +124,27 @@ namespace jucePluginEditorLib
 	protected:
 		virtual Editor* createEditor(const Skin& _skin) = 0;
 
+		// The config keys that remember the skin get this suffix. For a build that offers other skins than its
+		// sibling: both builds share one config file
+		void setSkinConfigSuffix(std::string _suffix) { m_skinConfigSuffix = std::move(_suffix); }
+
 		Processor& m_processor;
 
 	private:
+		void destroyEditor();
+
 		void setGuiScale(int _scale) const;
+		void applyTheme() const;
 
 		// the next GUI scale up for _steps > 0, the next down for _steps < 0
 		void zoomGui(int _steps) const;
 
 		std::unique_ptr<Editor> m_editor;
 		Skin m_currentSkin;
+		std::string m_currentTheme;
 		float m_rootScale = 1.0f;
 		std::vector<Skin> m_includedSkins;
+		std::string m_skinConfigSuffix;
 		std::vector<uint8_t> m_instanceConfig;
 		WindowSize m_freeWindowSize;
 		std::string m_skinFolderName;
@@ -138,8 +154,9 @@ namespace jucePluginEditorLib
 		float m_zoomWheel = 0.0f;
 	};
 
-	// The editor state of a product that only needs to create its editor. A product that overrides more, such as
-	// initContextMenu, derives from PluginEditorState instead. TProcessor is the type the editor's constructor takes
+	// The editor state of a product that only needs to create its editor, its editor can still add context menu
+	// entries (Editor::initContextMenu). A product that overrides more derives from PluginEditorState instead.
+	// TProcessor is the type the editor's constructor takes
 	template<class TEditor, class TProcessor = Processor>
 	class PluginEditorStateT final : public PluginEditorState
 	{

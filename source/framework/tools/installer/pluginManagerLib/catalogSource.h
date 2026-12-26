@@ -18,10 +18,10 @@ namespace pluginManager
 	public:
 		static bool fetchPublic(std::vector<Asset>& _assets, std::string& _error);
 
-		// The changelog the build jobs put next to the builds in a protected folder: that product's
-		// own, as changelogGenerator writes it.
-		static bool fetchChangelog(const std::string& _slug, Channel _channel, const Credentials& _credentials,
-		                           std::string& _text, std::string& _error);
+		// A file the build jobs put next to the builds in a protected folder: changelog.txt, that
+		// product's own as changelogGenerator writes it, and README.md.
+		static bool fetchChannelFile(const std::string& _slug, Channel _channel, const Credentials& _credentials,
+		                             const std::string& _file, std::string& _text, std::string& _error);
 
 		// One product's folder in one protected channel. A wrong password fails with "Login rejected"
 		// instead of coming back as an empty list, so the UI can say what went wrong.
@@ -47,6 +47,10 @@ namespace pluginManager
 
 		// Public product display data, which carries no versions or download URLs.
 		static bool fetchPublicProducts(std::vector<Product>& _products, std::string& _error);
+
+		// The products in a product list - any of the two, a folder's products.json, or the products in
+		// an offline folder's offline.json. Nothing for something that is not one.
+		static std::vector<Product> parseProducts(const std::string& _json);
 
 		static std::string channelUrl(const std::string& _slug, Channel _channel);
 

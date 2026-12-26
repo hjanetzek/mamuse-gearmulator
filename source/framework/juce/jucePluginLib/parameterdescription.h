@@ -43,10 +43,15 @@ namespace pluginLib
 		bool isDiscrete;
 		bool isBool;
 		bool isBipolar;
+		// Changing it changes other parameters too, an algorithm or mode select. Reported to the host as a meta
+		// parameter, without which auval fails ("Parameter values are different since last set").
+		bool isMeta = false;
 		int step = 0;
 		std::string toText;
 		std::string softKnobTargetSelect;
 		std::string softKnobTargetList;
+		std::string softKnobGlobalSelect;	// optional, the target select that is not part of a preset
+		std::string softKnobMode;			// optional, selects between the two, see SoftKnob::Mode
 
 		bool isNonPartSensitive() const;
 		bool isSoftKnob() const;

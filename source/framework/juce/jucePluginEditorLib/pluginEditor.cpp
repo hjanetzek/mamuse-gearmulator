@@ -24,6 +24,7 @@
 
 #include "juceRmlUi/juceRmlComponent.h"
 #include "juceRmlUi/rmlEventListener.h"
+#include "juceRmlUi/rmlTooltips.h"
 
 #include "jucePluginData.h"
 #include "pluginDataModel.h"
@@ -82,6 +83,7 @@ namespace jucePluginEditorLib
 		m_overlays.reset();
 
 		m_midiPorts.reset();
+		m_tooltips.reset();
 		m_focusedParameter.reset();
 
 		for (const auto& file : m_dragAndDropFiles)
@@ -146,6 +148,8 @@ namespace jucePluginEditorLib
 		});
 
 		m_focusedParameter.reset(new FocusedParameter(getProcessor().getController(), *this));
+		// a skin gives an element a tooltip with its title attribute
+		m_tooltips = std::make_unique<juceRmlUi::Tooltips>(*m_rmlComponent, *doc);
 		m_midiPorts.reset(new MidiPorts(*this, getProcessor()));
 
 #if _DEBUG
@@ -481,10 +485,15 @@ namespace jucePluginEditorLib
 
 		// Lock / Unlock
 
+		const auto& features = m_processor.getFeatures();
+
 		if(hasRegions)
 		{
 			for (const auto& regionId : paramRegionIds)
 			{
+				if (!features.lockRegions)
+					break;
+
 				const auto& regionName = regions.find(regionId)->second.getName();
 
 				const auto isLocked = controller.getParameterLocking().isRegionLocked(part, regionId);
@@ -653,21 +662,24 @@ namespace jucePluginEditorLib
 		}
 
 		// MIDI Learn
-		menu.addSeparator();
+		if (features.midiLearn)
+		{
+			menu.addSeparator();
 
-		if (m_midiLearnModeActive)
-		{
-			menu.addEntry("Exit MIDI Learn Mode", [this]()
+			if (m_midiLearnModeActive)
 			{
-				setMidiLearnMode(false);
-			});
-		}
-		else
-		{
-			menu.addEntry("MIDI Learn Mode", [this]()
+				menu.addEntry("Exit MIDI Learn Mode", [this]()
+				{
+					setMidiLearnMode(false);
+				});
+			}
+			else
 			{
-				setMidiLearnMode(true);
-			});
+				menu.addEntry("MIDI Learn Mode", [this]()
+				{
+					setMidiLearnMode(true);
+				});
+			}
 		}
 
 		{
@@ -810,9 +822,11 @@ namespace jucePluginEditorLib
 		_plugins.push_back(std::make_unique<SettingsSkin>(getProcessor()));
 		_plugins.push_back(std::make_unique<SettingsGui>(getProcessor()));
 		_plugins.push_back(std::make_unique<SettingsMidi>(getProcessor()));
-		_plugins.push_back(std::make_unique<SettingsMidiLearn>(getProcessor()));
+		if (getProcessor().getFeatures().midiLearn)
+			_plugins.push_back(std::make_unique<SettingsMidiLearn>(getProcessor()));
 		_plugins.push_back(std::make_unique<SettingsDspAudio>(getProcessor()));
-		_plugins.push_back(std::make_unique<SettingsDspBridge>(getProcessor()));
+		if (getProcessor().getFeatures().dspBridge)
+			_plugins.push_back(std::make_unique<SettingsDspBridge>(getProcessor()));
 	}
 
 	juce::Component* Editor::createRmlUiComponent(const std::string& _rmlFile)
@@ -842,6 +856,9 @@ namespace jucePluginEditorLib
 
 			config.additionalTemplateFiles.push_back(std::move(file));
 		}
+
+		if (useCompactSettings())
+			config.additionalTemplateFiles.emplace_back("tus_settings_compact.rml");
 
 		config.refreshRateLimitHz = m_processor.getConfig().getIntValue("refreshRateLimitHz", -1);
 
@@ -917,7 +934,7 @@ namespace jucePluginEditorLib
 	{
 		m_rmlPlugin->onContextCreate(&_context, _rmlComponent);
 
-		m_overlays.reset(new ParameterOverlays(*this, *m_rmlPlugin->getParameterBinding(&_context)));
+		m_overlays.reset(new ParameterOverlays(*this, *m_rmlPlugin->getParameterBinding(&_context), _rmlComponent));
 
 		if (auto* translator = m_processor.getMidiLearnTranslator())
 		{
@@ -1332,7 +1349,8 @@ namespace jucePluginEditorLib
 		}
 		else if (_show && !m_settings)
 		{
-			m_settings = Settings::createFromTemplate(*this, "settings", getRmlRootElement());
+			m_settings = Settings::createFromTemplate(*this, useCompactSettings() ? "settings_compact" : "settings", getRmlRootElement());
+			onSettingsOpened();
 		}
 	}
 }
